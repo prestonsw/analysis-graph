@@ -1,0 +1,101 @@
+{
+  "version": 1,
+  "nodes": [
+    {
+      "id": "generate",
+      "file": "nodes/generate.py",
+      "x": 40,
+      "y": 200,
+      "params": {}
+    },
+    {
+      "id": "smooth_short",
+      "file": "nodes/smooth.py",
+      "x": 380,
+      "y": 40,
+      "params": {
+        "window": 5
+      }
+    },
+    {
+      "id": "smooth_long",
+      "file": "nodes/smooth.py",
+      "x": 380,
+      "y": 300,
+      "params": {
+        "window": 30
+      }
+    },
+    {
+      "id": "summarize",
+      "file": "nodes/summarize.py",
+      "x": 380,
+      "y": 560,
+      "params": {}
+    },
+    {
+      "id": "compare",
+      "file": "nodes/compare.py",
+      "x": 720,
+      "y": 120,
+      "params": {}
+    },
+    {
+      "id": "plot",
+      "file": "nodes/plot.py",
+      "x": 720,
+      "y": 380,
+      "params": {}
+    }
+  ],
+  "edges": [
+    {
+      "source": "generate",
+      "source_port": "values",
+      "target": "smooth_short",
+      "target_port": "values"
+    },
+    {
+      "source": "generate",
+      "source_port": "values",
+      "target": "smooth_long",
+      "target_port": "values"
+    },
+    {
+      "source": "generate",
+      "source_port": "values",
+      "target": "summarize",
+      "target_port": "values"
+    },
+    {
+      "source": "smooth_short",
+      "source_port": "smoothed",
+      "target": "compare",
+      "target_port": "a"
+    },
+    {
+      "source": "smooth_long",
+      "source_port": "smoothed",
+      "target": "compare",
+      "target_port": "b"
+    },
+    {
+      "source": "generate",
+      "source_port": "values",
+      "target": "plot",
+      "target_port": "raw"
+    },
+    {
+      "source": "smooth_short",
+      "source_port": "smoothed",
+      "target": "plot",
+      "target_port": "short"
+    },
+    {
+      "source": "smooth_long",
+      "source_port": "smoothed",
+      "target": "plot",
+      "target_port": "long"
+    }
+  ]
+}

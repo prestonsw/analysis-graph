@@ -1,0 +1,209 @@
+"""The graph-paper canvas widget (anywidget: JupyterLab, Notebook 7, VS Code, Colab)."""
+
+from __future__ import annotations
+
+import traceback
+from pathlib import Path
+from typing import Any
+
+import anywidget
+import traitlets
+
+from .graph import Graph, GraphError
+from .preview import preview
+
+STATIC = Path(__file__).parent / "static"
+
+
+class GraphWidget(anywidget.AnyWidget):
+    _esm = STATIC / "widget.js"
+    _css = STATIC / "widget.css"
+
+    nodes = traitlets.List([]).tag(sync=True)
+    edges = traitlets.List([]).tag(sync=True)
+    status = traitlets.Dict({}).tag(sync=True)
+    files = traitlets.List([]).tag(sync=True)
+    graph_path = traitlets.Unicode("").tag(sync=True)
+    height = traitlets.Int(620).tag(sync=True)
+    notice = traitlets.Dict({}).tag(sync=True)
+
+    def __init__(self, graph: Graph | None = None, autosave: bool = True, height: int = 620, **kwargs):
+        super().__init__(height=height, **kwargs)
+        self.graph = graph or Graph(".")
+        self.autosave = autosave
+        self._notice_seq = 0
+        self.graph.on_change(self._on_graph_change)
+        self.on_msg(self._on_frontend_msg)
+        self._push_structure()
+        self._push_status()
+        self.files = self.graph.python_files()
+
+    # ----------------------------------------------------------- python API
+    def run(self, *targets: str, force: bool = False) -> Graph:
+        return self.graph.run(*targets, force=force)
+
+    def __getitem__(self, node_id: str):
+        return self.graph[node_id]
+
+    def output(self, ref: str) -> Any:
+        return self.graph.output(ref)
+
+    # -------------------------------------------------------- sync to JS
+    def _push_structure(self) -> None:
+        g = self.graph
+        self.nodes = [
+            {
+                "id": n.id,
+                "file": n.file,
+                "label": n.label or n.id,
+                "x": n.x,
+                "y": n.y,
+                "doc": n.spec.doc.strip().splitlines()[0] if n.spec.doc.strip() else "",
+                "inputs": [p.to_dict() for p in n.spec.inputs],
+                "outputs": list(n.spec.outputs),
+                "params": {k: _param_repr(v) for k, v in n.params.items()},
+                "spec_error": n.spec.error,
+            }
+            for n in g.nodes.values()
+        ]
+        self.edges = [dict(e.to_dict(), id=e.id) for e in g.edges]
+        self.graph_path = str(g.path) if g.path else ""
+
+    def _node_status(self, node_id: str) -> dict:
+        n = self.graph.nodes[node_id]
+        return {
+            "state": n.state,
+            "error": n.error,
+            "stdout": n.stdout[-4000:],
+            "duration": n.duration,
+            "previews": {k: preview(v) for k, v in n.outputs.items()} if n.state == "done" else {},
+        }
+
+    def _push_status(self, node_id: str | None = None) -> None:
+        if node_id is None:
+            self.status = {nid: self._node_status(nid) for nid in self.graph.nodes}
+        elif node_id in self.graph.nodes:
+            self.status = {**{k: v for k, v in self.status.items() if k in self.graph.nodes},
+                           node_id: self._node_status(node_id)}
+
+    def _on_graph_change(self, node_id: str | None) -> None:
+        if node_id is None:
+            self._push_structure()
+            self._push_status()
+            self._autosave()
+        else:
+            self._push_status(node_id)
+
+    def _autosave(self) -> None:
+        if self.autosave and self.graph.path:
+            try:
+                self.graph.save()
+            except OSError as exc:
+                self._notify(f"Autosave failed: {exc}", "error")
+
+    def _notify(self, text: str, level: str = "info") -> None:
+        self._notice_seq += 1
+        self.notice = {"text": text, "level": level, "seq": self._notice_seq}
+
+    # ------------------------------------------------------ JS -> python
+    def _on_frontend_msg(self, _widget, msg: dict, _buffers) -> None:
+        handler = getattr(self, f"_msg_{msg.get('type', '')}", None)
+        if handler is None:
+            return
+        try:
+            handler(msg)
+        except GraphError as exc:
+            self._notify(str(exc), "error")
+        except Exception as exc:  # keep the canvas alive on unexpected errors
+            traceback.print_exc()
+            self._notify(f"{type(exc).__name__}: {exc}", "error")
+
+    def _msg_move(self, msg):
+        for item in msg.get("moves", [msg]):
+            node = self.graph.nodes.get(item["id"])
+            if node:
+                node.x, node.y = float(item["x"]), float(item["y"])
+        self._push_structure()
+        self._autosave()
+
+    def _msg_add_file(self, msg):
+        node = self.graph.add(msg["file"], x=msg.get("x"), y=msg.get("y"))
+        self._notify(f"Added {node.id}")
+
+    def _msg_upload(self, msg):
+        name = Path(msg["name"]).name
+        if not name.endswith(".py"):
+            raise GraphError(f"Only .py files can be dropped ({name})")
+        dest_dir = self.graph.workspace / msg.get("folder", "")
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        dest = dest_dir / name
+        content = msg["content"]
+        i = 2
+        while dest.exists() and dest.read_text(encoding="utf-8") != content:
+            dest = dest_dir / f"{Path(name).stem}_{i}.py"
+            i += 1
+        if not dest.exists():
+            dest.write_text(content, encoding="utf-8")
+        self.files = self.graph.python_files()
+        self._msg_add_file({"file": str(dest), "x": msg.get("x"), "y": msg.get("y")})
+
+    def _msg_remove(self, msg):
+        self.graph.remove(msg["id"])
+
+    def _msg_connect(self, msg):
+        self.graph.add_edge(msg["source"], msg["source_port"], msg["target"], msg["target_port"])
+
+    def _msg_disconnect(self, msg):
+        self.graph.disconnect(f"{msg['target']}.{msg['target_port']}")
+
+    def _msg_set_param(self, msg):
+        value = _parse_param(msg["value"])
+        if msg["value"].strip() == "":
+            self.graph.nodes[msg["id"]].params.pop(msg["name"], None)
+        else:
+            self.graph.nodes[msg["id"]].params[msg["name"]] = value
+        self.graph._mark_stale(msg["id"])
+        self._push_structure()
+        self._push_status()
+        self._autosave()
+
+    def _msg_rename(self, msg):
+        self.graph.nodes[msg["id"]].label = msg["label"] or None
+        self._push_structure()
+        self._autosave()
+
+    def _msg_run(self, msg):
+        target = msg.get("id")
+        self.graph.run(*( [target] if target else [] ), force=bool(msg.get("force")))
+        failed = [n.id for n in self.graph.nodes.values() if n.state == "error"]
+        if failed:
+            self._notify(f"Errors in: {', '.join(failed)}", "error")
+        else:
+            self._notify("Run complete")
+
+    def _msg_refresh(self, _msg):
+        self.files = self.graph.python_files()
+        self.graph.refresh()
+        self._push_structure()
+        self._push_status()
+
+    def _msg_save(self, msg):
+        path = msg.get("path") or self.graph.path or "analysis.graph.json"
+        saved = self.graph.save(path)
+        self.graph_path = str(saved)
+        self._notify(f"Saved {saved.name}")
+
+
+def _param_repr(value: Any) -> str:
+    return repr(value)
+
+
+def _parse_param(text: str) -> Any:
+    """Parse a value typed in the canvas as a Python literal, falling back to a string."""
+    import ast
+
+    text = text.strip()
+    try:
+        return ast.literal_eval(text)
+    except (ValueError, SyntaxError):
+        return text

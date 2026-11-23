@@ -1,0 +1,28 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "analysis-graph"
+version = "0.1.0"
+description = "Wire Python files together on a graph-paper canvas inside Jupyter and VS Code notebooks."
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "MIT" }
+dependencies = ["anywidget>=0.9"]
+keywords = ["jupyter", "widget", "dataflow", "graph", "analysis", "notebook"]
+classifiers = [
+  "Framework :: Jupyter",
+  "Framework :: Jupyter :: JupyterLab",
+  "Programming Language :: Python :: 3",
+]
+
+[project.optional-dependencies]
+dev = ["pytest", "jupyterlab", "ipykernel", "nbclient", "playwright"]
+examples = ["matplotlib"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/analysis_graph"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

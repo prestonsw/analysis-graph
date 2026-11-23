@@ -1,0 +1,500 @@
+// analysis-graph canvas: a graph-paper board of Python-file nodes.
+// Plain ES module for anywidget; no build step.
+
+const GRID = 20; // minor grid spacing in world units; nodes snap to it
+const MAJOR = 5; // a major line every 5 minor lines
+
+function h(tag, attrs = {}, ...children) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (v === undefined || v === null || v === false) continue;
+    if (k === "class") el.className = v;
+    else if (k === "text") el.textContent = v;
+    else if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else el.setAttribute(k, v === true ? "" : v);
+  }
+  for (const c of children.flat()) {
+    if (c === null || c === undefined || c === false) continue;
+    el.append(c instanceof Node ? c : document.createTextNode(String(c)));
+  }
+  return el;
+}
+
+const svgNS = "http://www.w3.org/2000/svg";
+function s(tag, attrs = {}) {
+  const el = document.createElementNS(svgNS, tag);
+  for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
+  return el;
+}
+
+const snap = (v) => Math.round(v / GRID) * GRID;
+
+function render({ model, el }) {
+  const view = { x: 40, y: 40, z: 1 };
+  const nodeEls = new Map(); // id -> { el, sig }
+  let drag = null; // active pointer interaction
+  let selectedEdge = null;
+  let firstLayout = true;
+  let pendingFit = false;
+  let layoutQueued = false;
+  // Notebooks can render outputs while hidden or before fonts load, so edges are
+  // re-measured whenever the canvas or any node changes size.
+  function scheduleLayout() {
+    if (layoutQueued) return;
+    layoutQueued = true;
+    requestAnimationFrame(() => {
+      layoutQueued = false;
+      if (!viewport.isConnected || viewport.clientWidth === 0) return;
+      if (pendingFit) { pendingFit = false; fit(); } else drawEdges();
+    });
+  }
+  const ro = new ResizeObserver(() => scheduleLayout());
+  const outputsOpen = new Map(); // node id -> bool, set when the user toggles a node's outputs
+
+  // ------------------------------------------------------------ skeleton
+  const runAllBtn = h("button", { class: "ag-btn ag-primary", title: "Run every node (unchanged nodes are skipped)", onclick: () => model.send({ type: "run" }) }, "▶ Run all");
+  const forceBtn = h("button", { class: "ag-btn", title: "Re-run every node, ignoring cached results", onclick: () => model.send({ type: "run", force: true }) }, "⟳ Re-run all");
+  const refreshBtn = h("button", { class: "ag-btn", title: "Re-read files from disk", onclick: () => model.send({ type: "refresh" }) }, "↻ Reload files");
+  const fitBtn = h("button", { class: "ag-btn", title: "Fit graph to view", onclick: () => fit() }, "⤢ Fit");
+  const zoomIn = h("button", { class: "ag-btn ag-icon", title: "Zoom in", onclick: () => zoomAt(1.2) }, "+");
+  const zoomOut = h("button", { class: "ag-btn ag-icon", title: "Zoom out", onclick: () => zoomAt(1 / 1.2) }, "−");
+  const saveBtn = h("button", { class: "ag-btn", title: "Save graph", onclick: () => model.send({ type: "save" }) }, "Save");
+  const pathLabel = h("span", { class: "ag-path" });
+  const notice = h("span", { class: "ag-notice" });
+  const toolbar = h("div", { class: "ag-toolbar" }, runAllBtn, forceBtn, refreshBtn, h("span", { class: "ag-sep" }), zoomOut, zoomIn, fitBtn, h("span", { class: "ag-sep" }), saveBtn, pathLabel, notice);
+
+  const fileFilter = h("input", { class: "ag-filter", placeholder: "Filter files…", oninput: () => renderFiles() });
+  const fileList = h("div", { class: "ag-files" });
+  const sidebar = h("div", { class: "ag-sidebar" },
+    h("div", { class: "ag-side-title" }, "Python files"),
+    fileFilter,
+    fileList,
+    h("div", { class: "ag-hint" }, "Drag a file onto the grid, or drop .py files from your computer. Drag from an output ● to an input ● to connect."));
+
+  // Edges live in a full-size SVG behind the nodes, drawn in world coordinates through a
+  // transformed <g>. (A tiny overflow:visible SVG inside the transformed world gets clipped
+  // by some notebook stylesheets.)
+  const edgeSvg = s("svg", { class: "ag-edges" });
+  const edgeLayer = s("g");
+  edgeSvg.append(edgeLayer);
+  const world = h("div", { class: "ag-world" });
+  const empty = h("div", { class: "ag-empty" }, h("div", { class: "ag-empty-title" }, "Drop Python files here"), h("div", {}, "Each file needs a run(...) function. Its parameters become inputs, and what it returns becomes outputs."));
+  const viewport = h("div", { class: "ag-viewport", tabindex: "0" }, edgeSvg, world, empty);
+  const body = h("div", { class: "ag-body" }, sidebar, viewport);
+  const root = h("div", { class: "ag-root" }, toolbar, body);
+  el.append(root);
+
+  // ------------------------------------------------------------ view
+  function applyView() {
+    world.style.transform = `translate(${view.x}px, ${view.y}px) scale(${view.z})`;
+    edgeLayer.setAttribute("transform", `translate(${view.x} ${view.y}) scale(${view.z})`);
+    const minor = GRID * view.z;
+    const major = minor * MAJOR;
+    viewport.style.setProperty("--ag-minor", `${minor}px`);
+    viewport.style.setProperty("--ag-major", `${major}px`);
+    viewport.style.backgroundPosition = `${view.x}px ${view.y}px`;
+  }
+
+  function toWorld(clientX, clientY) {
+    const r = viewport.getBoundingClientRect();
+    return { x: (clientX - r.left - view.x) / view.z, y: (clientY - r.top - view.y) / view.z };
+  }
+
+  function zoomAt(factor, clientX, clientY) {
+    const r = viewport.getBoundingClientRect();
+    const cx = clientX ?? r.left + r.width / 2;
+    const cy = clientY ?? r.top + r.height / 2;
+    const before = toWorld(cx, cy);
+    view.z = Math.min(2.5, Math.max(0.25, view.z * factor));
+    view.x = cx - r.left - before.x * view.z;
+    view.y = cy - r.top - before.y * view.z;
+    applyView();
+  }
+
+  function fit() {
+    const nodes = model.get("nodes");
+    if (!nodes.length) return;
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (const n of nodes) {
+      const ne = nodeEls.get(n.id)?.el;
+      const w = ne ? ne.offsetWidth : 240, hh = ne ? ne.offsetHeight : 120;
+      minX = Math.min(minX, n.x); minY = Math.min(minY, n.y);
+      maxX = Math.max(maxX, n.x + w); maxY = Math.max(maxY, n.y + hh);
+    }
+    const r = viewport.getBoundingClientRect();
+    const pad = 40;
+    view.z = Math.min(1.25, Math.max(0.25, Math.min((r.width - 2 * pad) / (maxX - minX), (r.height - 2 * pad) / (maxY - minY))));
+    view.x = (r.width - (maxX - minX) * view.z) / 2 - minX * view.z;
+    view.y = (r.height - (maxY - minY) * view.z) / 2 - minY * view.z;
+    applyView();
+    drawEdges();
+  }
+
+  // ------------------------------------------------------------ files
+  function renderFiles() {
+    const q = fileFilter.value.toLowerCase();
+    const used = new Set(model.get("nodes").map((n) => n.file));
+    fileList.replaceChildren(
+      ...model.get("files").filter((f) => f.toLowerCase().includes(q)).map((f) => {
+        const item = h("div", { class: "ag-file" + (used.has(f) ? " ag-used" : ""), draggable: "true", title: `Drag onto the grid (or double-click) to add ${f}` },
+          h("span", { class: "ag-file-icon" }, "🐍"), h("span", { class: "ag-file-name" }, f));
+        item.addEventListener("dragstart", (e) => {
+          e.dataTransfer.setData("application/x-ag-file", f);
+          e.dataTransfer.setData("text/plain", f);
+          e.dataTransfer.effectAllowed = "copy";
+        });
+        item.addEventListener("dblclick", () => {
+          const r = viewport.getBoundingClientRect();
+          const p = toWorld(r.left + r.width / 3, r.top + r.height / 3);
+          model.send({ type: "add_file", file: f, x: snap(p.x), y: snap(p.y) });
+        });
+        return item;
+      })
+    );
+    if (!fileList.childElementCount) fileList.append(h("div", { class: "ag-hint" }, "No .py files found in the workspace yet."));
+  }
+
+  // ------------------------------------------------------------ nodes
+  function connectedInputs() {
+    const set = new Set();
+    for (const e of model.get("edges")) set.add(`${e.target}.${e.target_port}`);
+    return set;
+  }
+
+  function previewEl(p) {
+    if (!p) return null;
+    if (p.kind === "png") return h("img", { class: "ag-preview-img", src: `data:image/png;base64,${p.data}` });
+    if (p.kind === "html") { const d = h("div", { class: "ag-preview-html" }); d.innerHTML = p.data; return d; }
+    return h("pre", { class: "ag-preview-text" }, p.data);
+  }
+
+  function buildNode(n, st, connected) {
+    const state = st?.state || "idle";
+    const card = h("div", { class: `ag-node ag-${state}`, "data-id": n.id });
+    const head = h("div", { class: "ag-node-head", title: n.doc || n.file },
+      h("span", { class: "ag-dot", title: state }),
+      h("span", { class: "ag-title" }, n.label),
+      h("button", { class: "ag-mini", title: "Run this node and everything it depends on", onclick: (e) => { e.stopPropagation(); model.send({ type: "run", id: n.id }); } }, "▶"),
+      h("button", { class: "ag-mini", title: "Remove from graph (the file is kept)", onclick: (e) => { e.stopPropagation(); model.send({ type: "remove", id: n.id }); } }, "×"));
+    head.addEventListener("dblclick", (e) => {
+      e.stopPropagation();
+      const title = head.querySelector(".ag-title");
+      const input = h("input", { class: "ag-rename", value: n.label });
+      title.replaceWith(input);
+      input.focus(); input.select();
+      const done = (commit) => { if (commit && input.value !== n.label) model.send({ type: "rename", id: n.id, label: input.value.trim() }); else input.replaceWith(title); };
+      input.addEventListener("keydown", (ev) => { ev.stopPropagation(); if (ev.key === "Enter") done(true); if (ev.key === "Escape") done(false); });
+      input.addEventListener("blur", () => done(true));
+    });
+    card.append(head, h("div", { class: "ag-node-file" }, n.file));
+    if (n.doc) card.append(h("div", { class: "ag-node-doc" }, n.doc));
+
+    const ins = h("div", { class: "ag-inputs" });
+    for (const p of n.inputs) {
+      const isConn = connected.has(`${n.id}.${p.name}`);
+      const row = h("div", { class: "ag-port ag-in", "data-node": n.id, "data-port": p.name },
+        h("span", { class: "ag-handle" + (isConn ? " ag-on" : ""), "data-node": n.id, "data-port": p.name, "data-dir": "in", title: isConn ? "Drag to disconnect" : "Connect an output here" }),
+        h("span", { class: "ag-port-name" }, p.name));
+      if (!isConn) row.append(paramChip(n, p));
+      ins.append(row);
+    }
+    const outs = h("div", { class: "ag-outputs" });
+    for (const o of n.outputs) {
+      outs.append(h("div", { class: "ag-port ag-out" },
+        h("span", { class: "ag-port-name" }, o),
+        h("span", { class: "ag-handle", "data-node": n.id, "data-port": o, "data-dir": "out", title: "Drag to an input" })));
+    }
+    card.append(h("div", { class: "ag-ports" }, ins, outs));
+
+    if (n.spec_error) card.append(h("pre", { class: "ag-error" }, n.spec_error));
+    else if (st?.error) card.append(h("pre", { class: "ag-error" }, st.error));
+
+    const previews = st?.previews || {};
+    const keys = Object.keys(previews);
+    if (keys.length || st?.stdout) {
+      // leaf nodes (final results) show their outputs by default; others start collapsed
+      const isLeaf = !model.get("edges").some((e) => e.source === n.id);
+      const open = outputsOpen.has(n.id) ? outputsOpen.get(n.id) : isLeaf;
+      const det = h("details", { class: "ag-results", open },
+        h("summary", {}, state === "done" ? `Outputs${st.duration != null ? ` · ${fmtDur(st.duration)}` : ""}` : "Printed output"));
+      for (const k of keys) {
+        det.append(h("div", { class: "ag-preview" }, h("div", { class: "ag-preview-label" }, `${k} `, h("span", { class: "ag-type" }, previews[k].type)), previewEl(previews[k])));
+      }
+      if (st?.stdout) det.append(h("div", { class: "ag-preview" }, h("div", { class: "ag-preview-label" }, "printed"), h("pre", { class: "ag-preview-text ag-stdout" }, st.stdout)));
+      det.addEventListener("toggle", () => outputsOpen.set(n.id, det.open));
+      for (const evName of ["pointerdown", "wheel"]) det.addEventListener(evName, (e) => e.stopPropagation());
+      card.append(det);
+    }
+
+    card.addEventListener("pointerdown", (e) => startNodeDrag(e, n.id));
+    return card;
+  }
+
+  function paramChip(n, p) {
+    const has = Object.prototype.hasOwnProperty.call(n.params, p.name);
+    const text = has ? n.params[p.name] : p.has_default ? p.default : "needs input";
+    const chip = h("span", { class: "ag-chip" + (has ? " ag-set" : p.has_default ? " ag-default" : " ag-required"), title: "Click to set a value (Python literal). Leave empty to reset." }, text);
+    chip.addEventListener("pointerdown", (e) => e.stopPropagation());
+    chip.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const input = h("input", { class: "ag-chip-input", value: has ? n.params[p.name] : "", placeholder: p.has_default ? p.default : "value" });
+      chip.replaceWith(input);
+      input.focus();
+      let finished = false;
+      const done = (commit) => {
+        if (finished) return; finished = true;
+        if (commit) model.send({ type: "set_param", id: n.id, name: p.name, value: input.value });
+        else input.replaceWith(chip);
+      };
+      input.addEventListener("pointerdown", (ev) => ev.stopPropagation());
+      input.addEventListener("keydown", (ev) => { ev.stopPropagation(); if (ev.key === "Enter") done(true); if (ev.key === "Escape") done(false); });
+      input.addEventListener("blur", () => done(true));
+    });
+    return chip;
+  }
+
+  function fmtDur(sec) { return sec < 1 ? `${Math.round(sec * 1000)} ms` : `${sec.toFixed(1)} s`; }
+
+  function renderNodes() {
+    const nodes = model.get("nodes");
+    const status = model.get("status");
+    const connected = connectedInputs();
+    const seen = new Set();
+    for (const n of nodes) {
+      seen.add(n.id);
+      const { x, y, ...rest } = n;
+      const portsConn = n.inputs.map((p) => connected.has(`${n.id}.${p.name}`));
+      const isLeaf = !model.get("edges").some((e) => e.source === n.id);
+      const sig = JSON.stringify([rest, status[n.id], portsConn, isLeaf]);
+      let entry = nodeEls.get(n.id);
+      if (!entry || entry.sig !== sig) {
+        const card = buildNode(n, status[n.id], connected);
+        if (entry) { ro.unobserve(entry.el); entry.el.replaceWith(card); } else world.append(card);
+        ro.observe(card);
+        entry = { el: card, sig };
+        nodeEls.set(n.id, entry);
+      }
+      if (!(drag && drag.kind === "node" && drag.id === n.id)) {
+        entry.el.style.left = `${x}px`;
+        entry.el.style.top = `${y}px`;
+      }
+    }
+    for (const [id, entry] of nodeEls) if (!seen.has(id)) { ro.unobserve(entry.el); entry.el.remove(); nodeEls.delete(id); }
+    empty.style.display = nodes.length ? "none" : "flex";
+    if (firstLayout && nodes.length) { firstLayout = false; pendingFit = true; }
+    scheduleLayout();
+  }
+
+  // ------------------------------------------------------------ edges
+  function handlePos(nodeId, port, dir) {
+    const entry = nodeEls.get(nodeId);
+    if (!entry) return null;
+    const hEl = entry.el.querySelector(`.ag-handle[data-dir="${dir}"][data-port="${CSS.escape(port)}"]`);
+    if (!hEl) return null;
+    const r = hEl.getBoundingClientRect();
+    return toWorld(r.left + r.width / 2, r.top + r.height / 2);
+  }
+
+  function curve(a, b) {
+    const dx = Math.max(40, Math.abs(b.x - a.x) * 0.5);
+    return `M ${a.x} ${a.y} C ${a.x + dx} ${a.y}, ${b.x - dx} ${b.y}, ${b.x} ${b.y}`;
+  }
+
+  function drawEdges() {
+    edgeLayer.replaceChildren();
+    const status = model.get("status");
+    for (const e of model.get("edges")) {
+      const a = handlePos(e.source, e.source_port, "out");
+      const b = handlePos(e.target, e.target_port, "in");
+      if (!a || !b) continue;
+      const d = curve(a, b);
+      const st = status[e.source]?.state || "idle";
+      const hit = s("path", { d, class: "ag-edge-hit" });
+      const path = s("path", { d, class: `ag-edge ag-edge-${st}` + (selectedEdge === e.id ? " ag-selected" : "") });
+      hit.addEventListener("pointerdown", (ev) => { ev.stopPropagation(); selectedEdge = e.id; viewport.focus({ preventScroll: true }); drawEdges(); });
+      hit.addEventListener("dblclick", (ev) => { ev.stopPropagation(); model.send({ type: "disconnect", target: e.target, target_port: e.target_port }); });
+      const title = s("title"); title.textContent = `${e.source}.${e.source_port} → ${e.target}.${e.target_port} (double-click or Delete to remove)`;
+      hit.append(title);
+      edgeLayer.append(path, hit);
+    }
+    if (drag && drag.kind === "wire" && drag.to) {
+      edgeLayer.append(s("path", { d: drag.reverse ? curve(drag.to, drag.from) : curve(drag.from, drag.to), class: "ag-edge ag-edge-temp" }));
+    }
+  }
+
+  // ------------------------------------------------------------ pointer
+  function startNodeDrag(e, id) {
+    if (e.button !== 0) return;
+    const handle = e.target.closest(".ag-handle");
+    if (handle) return startWire(e, handle);
+    if (e.target.closest("button, input, details")) return;
+    e.stopPropagation();
+    const n = model.get("nodes").find((m) => m.id === id);
+    const p = toWorld(e.clientX, e.clientY);
+    drag = { kind: "node", id, dx: p.x - n.x, dy: p.y - n.y, x: n.x, y: n.y, moved: false };
+    nodeEls.get(id).el.classList.add("ag-dragging");
+    selectedEdge = null;
+  }
+
+  function startWire(e, handle) {
+    e.stopPropagation();
+    e.preventDefault();
+    const nodeId = handle.dataset.node, port = handle.dataset.port, dir = handle.dataset.dir;
+    if (dir === "in") {
+      // pick up an existing connection from this input
+      const existing = model.get("edges").find((ed) => ed.target === nodeId && ed.target_port === port);
+      if (!existing) {
+        drag = { kind: "wire", reverse: true, target: nodeId, target_port: port, from: handlePos(nodeId, port, "in") };
+        return;
+      }
+      model.send({ type: "disconnect", target: nodeId, target_port: port });
+      drag = { kind: "wire", source: existing.source, source_port: existing.source_port, from: handlePos(existing.source, existing.source_port, "out") };
+      drag.to = toWorld(e.clientX, e.clientY);
+      drawEdges();
+      return;
+    }
+    drag = { kind: "wire", source: nodeId, source_port: port, from: handlePos(nodeId, port, "out") };
+  }
+
+  viewport.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0 && e.button !== 1) return;
+    if (e.target.closest(".ag-node")) return;
+    drag = { kind: "pan", sx: e.clientX, sy: e.clientY, vx: view.x, vy: view.y };
+    viewport.classList.add("ag-panning");
+    if (selectedEdge) { selectedEdge = null; drawEdges(); }
+  });
+
+  const onMove = (e) => {
+    if (!drag) return;
+    if (drag.kind === "pan") {
+      view.x = drag.vx + e.clientX - drag.sx;
+      view.y = drag.vy + e.clientY - drag.sy;
+      applyView();
+    } else if (drag.kind === "node") {
+      const p = toWorld(e.clientX, e.clientY);
+      drag.x = snap(p.x - drag.dx); drag.y = snap(p.y - drag.dy);
+      drag.moved = true;
+      const ne = nodeEls.get(drag.id)?.el;
+      if (ne) { ne.style.left = `${drag.x}px`; ne.style.top = `${drag.y}px`; }
+      drawEdges();
+    } else if (drag.kind === "wire") {
+      drag.to = toWorld(e.clientX, e.clientY);
+      for (const el of root.querySelectorAll(".ag-handle.ag-target")) el.classList.remove("ag-target");
+      const over = document.elementFromPoint(e.clientX, e.clientY)?.closest?.(".ag-handle");
+      if (over && over.dataset.dir === (drag.reverse ? "out" : "in")) over.classList.add("ag-target");
+      drawEdges();
+    }
+  };
+
+  const onUp = (e) => {
+    if (!drag) return;
+    const d = drag;
+    drag = null;
+    viewport.classList.remove("ag-panning");
+    if (d.kind === "node") {
+      nodeEls.get(d.id)?.el.classList.remove("ag-dragging");
+      if (d.moved) model.send({ type: "move", id: d.id, x: d.x, y: d.y });
+    } else if (d.kind === "wire") {
+      for (const el of root.querySelectorAll(".ag-handle.ag-target")) el.classList.remove("ag-target");
+      const over = document.elementFromPoint(e.clientX, e.clientY)?.closest?.(".ag-handle");
+      if (over && !d.reverse && over.dataset.dir === "in") {
+        model.send({ type: "connect", source: d.source, source_port: d.source_port, target: over.dataset.node, target_port: over.dataset.port });
+      } else if (over && d.reverse && over.dataset.dir === "out") {
+        model.send({ type: "connect", source: over.dataset.node, source_port: over.dataset.port, target: d.target, target_port: d.target_port });
+      }
+      drawEdges();
+    }
+  };
+  window.addEventListener("pointermove", onMove);
+  window.addEventListener("pointerup", onUp);
+
+  // Browsers can scroll an overflow:hidden box (e.g. on focus or drag); the canvas pans
+  // with its own transform instead, so undo any native scrolling.
+  viewport.addEventListener("scroll", () => { viewport.scrollLeft = 0; viewport.scrollTop = 0; });
+
+  viewport.addEventListener("wheel", (e) => {
+    if (e.ctrlKey || e.metaKey) {
+      e.preventDefault();
+      zoomAt(Math.exp(-e.deltaY * 0.0015), e.clientX, e.clientY);
+      drawEdges();
+    } else if (e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) {
+      e.preventDefault();
+      view.x -= e.deltaX || e.deltaY; applyView();
+    }
+  }, { passive: false });
+
+  viewport.addEventListener("keydown", (e) => {
+    if ((e.key === "Delete" || e.key === "Backspace") && selectedEdge) {
+      const ed = model.get("edges").find((x) => x.id === selectedEdge);
+      if (ed) model.send({ type: "disconnect", target: ed.target, target_port: ed.target_port });
+      selectedEdge = null;
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  });
+
+  // ------------------------------------------------------------ drop
+  viewport.addEventListener("dragover", (e) => { e.preventDefault(); e.dataTransfer.dropEffect = "copy"; viewport.classList.add("ag-drop"); });
+  viewport.addEventListener("dragleave", () => viewport.classList.remove("ag-drop"));
+  viewport.addEventListener("drop", async (e) => {
+    e.preventDefault();
+    viewport.classList.remove("ag-drop");
+    const p = toWorld(e.clientX, e.clientY);
+    const file = e.dataTransfer.getData("application/x-ag-file");
+    if (file) { model.send({ type: "add_file", file, x: snap(p.x), y: snap(p.y) }); return; }
+    const dropped = [...(e.dataTransfer.files || [])].filter((f) => f.name.endsWith(".py"));
+    if (!dropped.length) {
+      const text = e.dataTransfer.getData("text/plain").trim();
+      // VS Code explorer and some file managers drop a path or URI as text
+      if (text.endsWith(".py")) model.send({ type: "add_file", file: decodeURI(text.replace(/^file:\/\//, "")), x: snap(p.x), y: snap(p.y) });
+      else flash("Only .py files can be dropped", "error");
+      return;
+    }
+    let i = 0;
+    for (const f of dropped) {
+      const content = await f.text();
+      model.send({ type: "upload", name: f.name, content, x: snap(p.x + 40 * i), y: snap(p.y + 40 * i) });
+      i++;
+    }
+  });
+
+  // ------------------------------------------------------------ notices
+  let noticeTimer;
+  function flash(text, level = "info") {
+    notice.textContent = text;
+    notice.className = `ag-notice ag-show ag-${level}`;
+    clearTimeout(noticeTimer);
+    noticeTimer = setTimeout(() => notice.classList.remove("ag-show"), level === "error" ? 6000 : 2500);
+  }
+
+  // ------------------------------------------------------------ wiring
+  function sizeRoot() { root.style.height = `${model.get("height")}px`; }
+  function showPath() { const p = model.get("graph_path"); pathLabel.textContent = p ? p.split(/[\\/]/).pop() : "unsaved"; pathLabel.title = p || "Not saved yet"; }
+
+  const handlers = {
+    "change:nodes": () => { renderNodes(); renderFiles(); },
+    "change:edges": () => renderNodes(),
+    "change:status": () => renderNodes(),
+    "change:files": () => renderFiles(),
+    "change:height": sizeRoot,
+    "change:graph_path": showPath,
+    "change:notice": () => { const n = model.get("notice"); if (n?.text) flash(n.text, n.level); },
+  };
+  for (const [ev, fn] of Object.entries(handlers)) model.on(ev, fn);
+
+  ro.observe(viewport);
+  sizeRoot(); showPath(); applyView(); renderFiles(); renderNodes();
+  const io = new IntersectionObserver(() => scheduleLayout());
+  io.observe(root);
+  if (document.fonts?.ready) document.fonts.ready.then(scheduleLayout);
+
+  return () => {
+    for (const [ev, fn] of Object.entries(handlers)) model.off(ev, fn);
+    window.removeEventListener("pointermove", onMove);
+    window.removeEventListener("pointerup", onUp);
+    ro.disconnect();
+    io.disconnect();
+  };
+}
+
+export default { render };

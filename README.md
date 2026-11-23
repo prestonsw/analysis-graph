@@ -1,0 +1,145 @@
+# analysis-graph
+
+Wire Python files together on a graph-paper canvas, right inside a notebook.
+
+Each node on the grid is an ordinary `.py` file. Its `run(...)` parameters become input
+ports, and whatever it returns becomes output ports. Connect an output to an input and the
+value flows downstream. Branch freely: one result can feed many steps, and only the parts
+of the graph you changed re-run. Think of it as a notebook that can fork, laid out so you
+can see how the analysis fits together.
+
+It runs anywhere Jupyter widgets do: **JupyterLab / Jupyter Notebook in the browser**,
+**VS Code notebooks**, and Colab. The canvas is an [anywidget](https://anywidget.dev), so
+there is no separate extension to install.
+
+![canvas](docs/canvas.png)
+
+## Install
+
+```bash
+pip install git+https://github.com/prestonsw/analysis-graph
+# or, from a clone, for development
+pip install -e ".[dev,examples]"
+```
+
+VS Code needs only the Python and Jupyter extensions. Open a `.ipynb`, pick a kernel that
+has `analysis-graph` installed, and run the cell.
+
+## Quick start
+
+```python
+import analysis_graph as ag
+
+canvas = ag.canvas("my_analysis.graph.json")  # creates it, or reopens it
+canvas
+```
+
+The sidebar lists the `.py` files in the folder that holds the graph file.
+
+* **Add a step:** drag a file from the sidebar onto the grid, double-click it, or drop
+  `.py` files from your computer (they are copied into the folder).
+* **Connect:** drag from an output dot (right side) to an input dot (left side). Drag a
+  connected input away to disconnect, or double-click a wire.
+* **Set a value:** click the chip next to an unconnected input and type a Python literal
+  (`30`, `"sales.csv"`, `[1, 2]`). Leave it empty to go back to the default.
+* **Run:** **Run all**, or ▶ on one node to run it plus everything it depends on.
+  Nodes whose code, values and inputs haven't changed are skipped. **Re-run all** ignores
+  that cache.
+* **Move around:** drag the paper to pan, Ctrl/⌘ + scroll (or the − / + buttons) to zoom,
+  **Fit** to frame everything. Double-click a node title to rename it.
+
+The layout, connections and values autosave to the `.graph.json` file, with paths
+relative to it, so it can be committed next to your code.
+
+Results are normal Python objects in the kernel:
+
+```python
+canvas.output("summarize.stats")   # "node.output"
+canvas["summarize"].stdout         # anything the step printed
+```
+
+## Writing a node
+
+A node is any Python file with a `run` function:
+
+```python
+"""Moving-average smoothing."""        # shown on the card
+
+
+def run(values, window: int = 10):     # inputs: values (required), window (default 10)
+    out = [...]
+    return {"smoothed": out}           # outputs: smoothed
+```
+
+* **Inputs** are the parameters of `run`. Parameters with defaults can be left unconnected.
+* **Outputs** are the string keys of the dict that `run` returns. If you return something
+  other than a dict you get one output called `result`. To name outputs explicitly (for
+  example when returning a tuple), add `OUTPUTS = ["a", "b"]` at the top of the file.
+* Steps run in the notebook's kernel, with the working directory set to the graph's
+  folder, so relative paths such as `"data/sales.csv"` work and you can import helper
+  modules that sit next to the file.
+* Edit the file in any editor, then press **Run**. Ports update when the file changes
+  (or press **Reload files**).
+
+The same file can be dropped on the grid more than once, for example to compare two
+window sizes side by side.
+
+## Without the canvas
+
+The graph is a plain Python object, which is handy for scripts, tests and CI:
+
+```python
+from analysis_graph import Graph
+
+g = Graph.load("my_analysis.graph.json")
+g.set_param("smooth", "window", 60)
+g.run("report")                     # report and what it depends on
+print(g.output("report.summary"))
+
+# or build one in code
+g = Graph("analysis/")
+g.add("load.py")
+g.add("clean.py")
+g.connect("load.df", "clean.df")
+g.save("pipeline.graph.json")
+```
+
+## Example
+
+`examples/demo.ipynb` opens `examples/demo.graph.json`: a simulated signal that branches
+into two smoothers, a summary and a comparison, joined again in a plot
+(the plot needs `matplotlib`).
+
+```bash
+pip install -e ".[examples]" jupyterlab
+jupyter lab examples/demo.ipynb
+```
+
+## How it is built
+
+```
+src/analysis_graph/
+  spec.py        reads a file's inputs/outputs with `ast` (no code is run)
+  graph.py       nodes, edges, cycle checks, cached topological execution, save/load
+  preview.py     small previews of results (text, HTML tables, PNG figures)
+  widget.py      the anywidget: syncs the graph to the canvas and handles its actions
+  static/        the canvas itself: plain ES module + CSS, no build step
+```
+
+## Development
+
+```bash
+pip install -e ".[dev,examples]"
+pytest
+```
+
+## Ideas for next steps
+
+* Edit a node's source from the canvas, and watch files for changes.
+* A dedicated VS Code custom editor for `.graph.json` files (the Python core is ready for it).
+* Run long steps in the background and stream their progress.
+* Export a graph as a plain script or a linear notebook.
+
+## License
+
+MIT
