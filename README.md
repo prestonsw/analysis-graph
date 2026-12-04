@@ -23,7 +23,9 @@ pip install -e ".[dev,examples]"
 ```
 
 VS Code needs only the Python and Jupyter extensions. Open a `.ipynb`, pick a kernel that
-has `analysis-graph` installed, and run the cell.
+has `analysis-graph` installed, and run the cell. To drop a `.py` file from VS Code's
+Explorer (or from your computer) onto the grid, hold **Shift** as you drop: without it,
+VS Code catches the drop and opens the file in an editor tab instead.
 
 ## Quick start
 
