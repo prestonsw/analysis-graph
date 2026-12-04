@@ -56,6 +56,8 @@ The sidebar lists the `.py` files in the folder that holds the graph file.
   VS Code), **Open image in new browser tab**, or **Copy path**.
 * **Move around:** drag the paper to pan, Ctrl/⌘ + scroll (or the − / + buttons) to zoom,
   **Fit** to frame everything. Double-click a node title to rename it.
+* **Parallel:** steps that don't depend on each other run at the same time. The
+  **Parallel** menu caps how many (see [Running in parallel](#running-in-parallel)).
 
 The layout, connections and values autosave to the `.graph.json` file, with paths
 relative to it, so it can be committed next to your code. Results go in a separate
@@ -100,6 +102,37 @@ file) stay in memory only, and a note is added to the step's printed output. Tha
 runs again after a restart. Pass `save_results=False` to `ag.canvas(...)` or
 `Graph(...)` to keep everything in memory. Add `*.results/` to `.gitignore` if you don't
 want results committed.
+
+### Running in parallel
+
+A step starts as soon as every step it depends on has finished, so separate branches run
+side by side. While a run is going, running steps pulse and show a live timer, and steps
+still waiting for their inputs have a dashed outline. If a step fails, only the steps
+downstream of it are blocked; the rest of the graph keeps going.
+
+The **Parallel** menu in the toolbar sets how many steps can run at once: *auto* (the
+number of CPUs, up to 8), a fixed number, or *off* to run one step at a time. It is saved
+in the `.graph.json` file. From Python:
+
+```python
+canvas.graph.max_workers = 4     # or None for auto, 1 for one at a time
+g.run(max_workers=1)             # just for this run
+```
+
+Steps run on threads inside the notebook's kernel, so their results stay ordinary Python
+objects you can use straight away. That means:
+
+* Steps that spend their time in NumPy, pandas, file or network I/O, `time.sleep`, or
+  compiled libraries overlap well. Pure-Python loops don't get faster, because Python
+  runs only one thread of Python code at a time.
+* Files that use `matplotlib.pyplot` (or seaborn) run on the kernel's main thread, one at
+  a time, because pyplot isn't thread-safe. Other steps keep running meanwhile. Add
+  `PARALLEL = False` at the top of any file that must not run alongside other steps (for
+  example, one that changes global state), or `PARALLEL = True` to let a pyplot file run
+  on a thread anyway.
+* Each step's `print` output is still captured separately.
+* Interrupting the kernel stops the run. Steps already running on a thread can't be
+  stopped mid-way, so they finish in the background and their results are thrown away.
 
 ## Writing a node
 
@@ -163,7 +196,7 @@ jupyter lab examples/demo.ipynb
 ```
 src/analysis_graph/
   spec.py        reads a file's inputs/outputs with `ast` (no code is run)
-  graph.py       nodes, edges, cycle checks, cached topological execution, save/load
+  graph.py       nodes, edges, cycle checks, cached parallel execution, save/load
   results.py     writes each node's outputs to <name>.results/ and reads them back
   links.py       Jupyter file-browser links and "show in Finder/Explorer" for files
   preview.py     small previews of results (text, HTML tables, PNG figures)
@@ -182,7 +215,8 @@ pytest
 
 * Edit a node's source from the canvas, and watch files for changes.
 * A dedicated VS Code custom editor for `.graph.json` files (the Python core is ready for it).
-* Run long steps in the background and stream their progress.
+* Run long steps in the background (without blocking the kernel) and stream their progress.
+* Optionally run CPU-heavy pure-Python steps in separate processes.
 * Export a graph as a plain script or a linear notebook.
 
 ## License

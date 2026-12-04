@@ -61,7 +61,11 @@ function render({ model, el }) {
   const saveBtn = h("button", { class: "ag-btn", title: "Save graph", onclick: () => model.send({ type: "save" }) }, "Save");
   const pathLabel = h("span", { class: "ag-path" });
   const notice = h("span", { class: "ag-notice" });
-  const toolbar = h("div", { class: "ag-toolbar" }, runAllBtn, forceBtn, refreshBtn, h("span", { class: "ag-sep" }), zoomOut, zoomIn, fitBtn, h("span", { class: "ag-sep" }), saveBtn, pathLabel, notice);
+  // How many steps may run at once. Steps start as soon as their inputs are ready.
+  const workersSel = h("select", { class: "ag-select", title: "How many steps can run at the same time. Steps that don't depend on each other run side by side." });
+  workersSel.addEventListener("change", () => { model.set("max_workers", Number(workersSel.value)); model.save_changes(); });
+  const workersBox = h("label", { class: "ag-workers" }, "Parallel ", workersSel);
+  const toolbar = h("div", { class: "ag-toolbar" }, runAllBtn, forceBtn, refreshBtn, workersBox, h("span", { class: "ag-sep" }), zoomOut, zoomIn, fitBtn, h("span", { class: "ag-sep" }), saveBtn, pathLabel, notice);
 
   const fileFilter = h("input", { class: "ag-filter", placeholder: "Filter files…", oninput: () => renderFiles() });
   const fileList = h("div", { class: "ag-files" });
@@ -191,7 +195,7 @@ function render({ model, el }) {
 
   function buildNode(n, st, connected) {
     const state = st?.state || "idle";
-    const card = h("div", { class: `ag-node ag-${state}`, "data-id": n.id });
+    const card = h("div", { class: `ag-node ag-${state}` + (st?.queued && state !== "running" ? " ag-queued" : ""), "data-id": n.id });
     const head = h("div", { class: "ag-node-head", title: n.doc || n.file },
       h("span", { class: "ag-dot", title: state }),
       h("span", { class: "ag-title" }, n.label),
@@ -208,7 +212,8 @@ function render({ model, el }) {
       input.addEventListener("keydown", (ev) => { ev.stopPropagation(); if (ev.key === "Enter") done(true); if (ev.key === "Escape") done(false); });
       input.addEventListener("blur", () => done(true));
     });
-    card.append(head, h("div", { class: "ag-node-file" }, n.file));
+    card.append(head, h("div", { class: "ag-node-file" }, n.file,
+      state === "running" ? h("span", { class: "ag-elapsed", "data-id": n.id }, ` · running ${elapsed(n.id)}`) : st?.queued ? h("span", { class: "ag-elapsed" }, " · waiting") : null));
     if (n.doc) card.append(h("div", { class: "ag-node-doc" }, n.doc));
 
     const ins = h("div", { class: "ag-inputs" });
@@ -280,11 +285,34 @@ function render({ model, el }) {
     return chip;
   }
 
+  // Live timers on running steps, measured in the browser so the kernel's clock doesn't matter.
+  const runningSince = new Map(); // node id -> performance.now() when it was first seen running
+  function elapsed(id) { return fmtDur(((performance.now() - (runningSince.get(id) ?? performance.now())) / 1000)); }
+  function trackRunning(status) {
+    for (const id of runningSince.keys()) if (status[id]?.state !== "running") runningSince.delete(id);
+    for (const [id, st] of Object.entries(status)) if (st.state === "running" && !runningSince.has(id)) runningSince.set(id, performance.now());
+  }
+  const tick = setInterval(() => {
+    if (!runningSince.size) return;
+    for (const span of world.querySelectorAll(".ag-elapsed[data-id]")) span.textContent = ` · running ${elapsed(span.dataset.id)}`;
+  }, 200);
+
+  function renderWorkers() {
+    const value = model.get("max_workers") || 0;
+    const auto = model.get("auto_workers") || 1;
+    const choices = [...new Set([1, 2, 4, 8, 16, value].filter((v) => v > 0))].sort((a, b) => a - b);
+    workersSel.replaceChildren(
+      h("option", { value: "0" }, `auto (${auto})`),
+      ...choices.map((v) => h("option", { value: String(v) }, v === 1 ? "off (1 at a time)" : `${v} at once`)));
+    workersSel.value = String(value);
+  }
+
   function fmtDur(sec) { return sec < 1 ? `${Math.round(sec * 1000)} ms` : `${sec.toFixed(1)} s`; }
 
   function renderNodes() {
     const nodes = model.get("nodes");
     const status = model.get("status");
+    trackRunning(status);
     const connected = connectedInputs();
     const seen = new Set();
     for (const n of nodes) {
@@ -711,6 +739,8 @@ function render({ model, el }) {
     "change:files": () => renderFiles(),
     "change:height": sizeRoot,
     "change:graph_path": showPath,
+    "change:max_workers": renderWorkers,
+    "change:auto_workers": renderWorkers,
     "change:notice": () => { const n = model.get("notice"); if (n?.text) flash(n.text, n.level); },
   };
   for (const [ev, fn] of Object.entries(handlers)) model.on(ev, fn);
@@ -721,7 +751,10 @@ function render({ model, el }) {
   io.observe(root);
   if (document.fonts?.ready) document.fonts.ready.then(scheduleLayout);
 
+  renderWorkers();
+
   return () => {
+    clearInterval(tick);
     for (const [ev, fn] of Object.entries(handlers)) model.off(ev, fn);
     model.off("msg:custom", onCustom);
     document.removeEventListener("keydown", onEsc, true);

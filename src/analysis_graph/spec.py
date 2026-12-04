@@ -12,6 +12,11 @@ Inputs are the parameters of ``run``. Outputs come from, in order:
 1. a module-level ``OUTPUTS`` list/tuple of strings,
 2. the string keys of dict literals returned from ``run``,
 3. a single output named ``result``.
+
+Steps run in parallel when they can. A file that uses ``matplotlib.pyplot`` (or seaborn /
+pylab, which use it) runs on the kernel's main thread instead, one at a time, because pyplot
+is not thread-safe. ``PARALLEL = False`` at the top of a file forces that for any step, and
+``PARALLEL = True`` opts a pyplot file back in.
 """
 
 from __future__ import annotations
@@ -22,6 +27,8 @@ from pathlib import Path
 
 ENTRYPOINT = "run"
 DEFAULT_OUTPUT = "result"
+#: modules whose use means a step must not run on a worker thread
+MAIN_THREAD_MODULES = ("matplotlib.pyplot", "pylab", "seaborn")
 
 
 @dataclass
@@ -40,6 +47,8 @@ class NodeSpec:
     outputs: list[str] = field(default_factory=lambda: [DEFAULT_OUTPUT])
     doc: str = ""
     error: str | None = None
+    #: run on the kernel's main thread, never alongside another main-thread step
+    main_thread: bool = False
 
     @property
     def input_names(self) -> list[str]:
@@ -54,6 +63,7 @@ def parse_source(source: str) -> NodeSpec:
 
     doc = ast.get_docstring(tree) or ""
     declared: list[str] | None = None
+    parallel: bool | None = None
     run_fn: ast.FunctionDef | ast.AsyncFunctionDef | None = None
 
     for stmt in tree.body:
@@ -67,12 +77,18 @@ def parse_source(source: str) -> NodeSpec:
                     declared = [str(v) for v in value]
                 except Exception:
                     pass
+            if any(isinstance(t, ast.Name) and t.id == "PARALLEL" for t in targets):
+                try:
+                    parallel = bool(ast.literal_eval(stmt.value))
+                except Exception:
+                    pass
         elif isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)) and stmt.name == ENTRYPOINT:
             run_fn = stmt
 
+    main_thread = not parallel if parallel is not None else _uses_main_thread_module(tree)
     if run_fn is None:
         return NodeSpec(inputs=[], outputs=declared or [], doc=doc,
-                        error=f"No `def {ENTRYPOINT}(...)` function found")
+                        error=f"No `def {ENTRYPOINT}(...)` function found", main_thread=main_thread)
 
     inputs: list[Port] = []
     args = run_fn.args
@@ -85,7 +101,7 @@ def parse_source(source: str) -> NodeSpec:
 
     outputs = declared if declared is not None else _returned_keys(run_fn)
     return NodeSpec(inputs=inputs, outputs=outputs or [DEFAULT_OUTPUT],
-                    doc=doc or (ast.get_docstring(run_fn) or ""))
+                    doc=doc or (ast.get_docstring(run_fn) or ""), main_thread=main_thread)
 
 
 def parse_file(path: str | Path) -> NodeSpec:
@@ -96,6 +112,21 @@ def _port(name: str, default: ast.expr | None) -> Port:
     if default is None:
         return Port(name)
     return Port(name, has_default=True, default_repr=ast.unparse(default))
+
+
+def _uses_main_thread_module(tree: ast.AST) -> bool:
+    """True if the file imports pyplot (or a library built on it) anywhere."""
+    def hit(name: str) -> bool:
+        return any(name == m or name.startswith(m + ".") for m in MAIN_THREAD_MODULES)
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            if any(hit(a.name) for a in node.names):
+                return True
+        elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+            if hit(node.module) or any(hit(f"{node.module}.{a.name}") for a in node.names):
+                return True
+    return False
 
 
 def _returned_keys(fn: ast.AST) -> list[str]:

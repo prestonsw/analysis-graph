@@ -32,6 +32,10 @@ class GraphWidget(anywidget.AnyWidget):
     jupyter_roots = traitlets.List([]).tag(sync=True)
     file_manager = traitlets.Unicode("").tag(sync=True)
     workspace_path = traitlets.Unicode("").tag(sync=True)
+    #: steps run at once (0 = automatic, 1 = one at a time); mirrors ``graph.max_workers``
+    max_workers = traitlets.Int(0).tag(sync=True)
+    #: what "automatic" works out to on this machine, shown in the toolbar
+    auto_workers = traitlets.Int(1).tag(sync=True)
 
     def __init__(self, graph: Graph | None = None, autosave: bool = True, height: int = 620, **kwargs):
         super().__init__(height=height, **kwargs)
@@ -46,6 +50,9 @@ class GraphWidget(anywidget.AnyWidget):
         self.workspace_path = str(self.graph.workspace)
         self.graph.on_change(self._on_graph_change)
         self.on_msg(self._on_frontend_msg)
+        self.auto_workers = self.graph._worker_count(0)
+        self.max_workers = self.graph.max_workers or 0
+        self.observe(self._on_max_workers, names="max_workers")
         self._push_structure()
         self._push_status()
         self.files = self.graph.python_files()
@@ -85,6 +92,7 @@ class GraphWidget(anywidget.AnyWidget):
         n = self.graph.nodes[node_id]
         return {
             "state": n.state,
+            "queued": self.graph.is_queued(node_id),
             "error": n.error,
             "stdout": n.stdout[-4000:],
             "duration": n.duration,
@@ -117,6 +125,11 @@ class GraphWidget(anywidget.AnyWidget):
             self._autosave()
         else:
             self._push_status(node_id)
+
+    def _on_max_workers(self, change) -> None:
+        value = max(0, int(change["new"]))
+        self.graph.max_workers = value or None
+        self._autosave()
 
     def _autosave(self) -> None:
         if self.autosave and self.graph.path:

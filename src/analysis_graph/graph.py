@@ -9,8 +9,10 @@ import json
 import os
 import re
 import sys
+import threading
 import time
 import traceback
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterable
@@ -19,6 +21,8 @@ from . import results as _results
 from .spec import NodeSpec, parse_source
 
 FORMAT_VERSION = 1
+#: steps run at once by default (capped by the number of CPUs)
+DEFAULT_MAX_WORKERS = 8
 
 
 class GraphError(Exception):
@@ -78,7 +82,8 @@ class Graph:
     """
 
     def __init__(self, workspace: str | Path = ".", path: str | Path | None = None,
-                 save_results: bool = True, results_dir: str | Path | None = None):
+                 save_results: bool = True, results_dir: str | Path | None = None,
+                 max_workers: int | None = None):
         self.workspace = Path(workspace).resolve()
         self.path = Path(path).resolve() if path else None
         #: write each node's outputs to disk after it runs (see ``results_dir``)
@@ -87,6 +92,10 @@ class Graph:
         self.nodes: dict[str, Node] = {}
         self.edges: list[Edge] = []
         self._listeners: list[Callable[[str | None], None]] = []
+        #: most steps to run at once; ``None`` picks one from the CPU count, ``1`` turns
+        #: parallel runs off
+        self.max_workers = max_workers
+        self._queued: set[str] = set()
 
     # ------------------------------------------------------------------ files
     def resolve(self, file: str | Path) -> Path:
@@ -234,8 +243,14 @@ class Graph:
         return order
 
     # ------------------------------------------------------------ execution
-    def run(self, *targets: str, force: bool = False) -> "Graph":
+    def run(self, *targets: str, force: bool = False, max_workers: int | None = None) -> "Graph":
         """Run the graph. With targets, run only those nodes and what they depend on.
+
+        Each step starts as soon as everything it depends on has finished, so independent
+        branches run at the same time (on threads in this kernel, at most ``max_workers``
+        at once; ``1`` runs one step at a time). Steps that use pyplot run on the main
+        thread (see :mod:`analysis_graph.spec`). A failing step blocks only the steps
+        downstream of it.
 
         Nodes whose source, parameters and upstream results are unchanged are skipped
         unless ``force`` is set.
@@ -247,50 +262,132 @@ class Graph:
         else:
             needed = set(self.nodes)
         self.refresh()
-        for nid in self.topological_order(needed):
-            self._run_node(nid, force=force)
+        order = self.topological_order(needed)
+        workers = self._worker_count(max_workers)
+        dirs = {str(self.resolve(self.nodes[n].file).parent) for n in order}
+        with _run_environment(self.workspace, dirs):
+            self._schedule(order, force, workers)
         return self
 
-    def _run_node(self, nid: str, force: bool = False) -> None:
+    def _worker_count(self, override: int | None) -> int:
+        n = override if override is not None else self.max_workers
+        if n is None or n <= 0:
+            n = min(DEFAULT_MAX_WORKERS, os.cpu_count() or 1)
+        return max(1, int(n))
+
+    def _schedule(self, order: list[str], force: bool, workers: int) -> None:
+        """Start each node once all of its parents have finished, up to ``workers`` at once.
+
+        Graph state is only touched (and listeners only called) from the calling thread;
+        worker threads just run the node's code.
+        """
+        needed = set(order)
+        position = {nid: i for i, nid in enumerate(order)}
+        waiting = {nid: len(self.parents(nid) & needed) for nid in order}
+        ready = [nid for nid in order if waiting[nid] == 0]
+        running: dict[Future, _Job] = {}
+        current: _Job | None = None  # the step running on this thread, if any
+        pool = ThreadPoolExecutor(workers, thread_name_prefix="analysis-graph") if workers > 1 else None
+
+        self._queued = set(order)
+        for nid in order:
+            self._emit(nid)
+
+        def release(nid: str) -> None:
+            self._queued.discard(nid)
+            for child in self.children(nid) & needed:
+                waiting[child] -= 1
+                if waiting[child] == 0:
+                    ready.append(child)
+            ready.sort(key=position.__getitem__)
+
+        def on_main_thread(nid: str) -> bool:
+            return pool is None or self.nodes[nid].spec.main_thread
+
+        try:
+            while ready or running:
+                # start everything that can go on a worker thread
+                for nid in [n for n in ready if not on_main_thread(n)]:
+                    if len(running) >= workers:
+                        break
+                    ready.remove(nid)
+                    job = self._start(nid, force)
+                    if job is None:
+                        release(nid)
+                        continue
+                    running[pool.submit(_execute, job)] = job
+                if any(not on_main_thread(n) for n in ready) and len(running) < workers:
+                    continue  # a cache hit freed a slot (or released children); fill it first
+                # then one main-thread step, if there is room for it
+                main = next((n for n in ready if on_main_thread(n)), None)
+                if main is not None and len(running) < workers:
+                    ready.remove(main)
+                    job = current = self._start(main, force)
+                    if job is not None:
+                        self._complete(job, _execute(job))
+                    current = None
+                    release(main)
+                    # collect whatever finished meanwhile before starting more
+                    for fut in [f for f in running if f.done()]:
+                        job = running.pop(fut)
+                        self._complete(job, fut.result())
+                        release(job.nid)
+                    continue
+                if not running:
+                    break
+                finished, _ = wait(running, timeout=0.25, return_when=FIRST_COMPLETED)
+                for fut in sorted(finished, key=lambda f: position[running[f].nid]):
+                    job = running.pop(fut)
+                    self._complete(job, fut.result())
+                    release(job.nid)
+        except BaseException:
+            # interrupted (e.g. the kernel's stop button): steps already running on worker
+            # threads can't be stopped, so they finish in the background and are discarded
+            if current is not None and current.nid in self.nodes:
+                self._finish(self.nodes[current.nid], "error", error="Interrupted.")
+            for job in running.values():
+                if job.nid in self.nodes:
+                    self._finish(self.nodes[job.nid], "error",
+                                 error="Interrupted. The step may still be finishing in the background.")
+            raise
+        finally:
+            if pool is not None:
+                pool.shutdown(wait=not running, cancel_futures=True)
+            leftover, self._queued = self._queued, set()
+            for nid in leftover:
+                if nid in self.nodes:
+                    self._emit(nid)
+
+    def is_queued(self, node_id: str) -> bool:
+        """True while a run is in progress and ``node_id`` is waiting for its turn."""
+        return node_id in self._queued
+
+    def _start(self, nid: str, force: bool) -> "_Job | None":
+        """Prepare a node and mark it running; ``None`` if it was settled without running."""
         node = self.nodes[nid]
         kwargs, cache_key, problem = self._prepare(nid)
         if problem:
             self._finish(node, *problem)
-            return
+            return None
         if not force and node.state == "done" and node.cache_key == cache_key:
-            return
-
+            return None
         source = self.source(nid)
         node.state, node.error, node.stdout = "running", None, ""
+        self._queued.discard(nid)
         self._emit(nid)
-        path = self.resolve(node.file)
-        buf = io.StringIO()
-        start = time.perf_counter()
-        old_cwd = os.getcwd()
-        added_path = str(path.parent) not in sys.path
-        try:
-            if added_path:
-                sys.path.insert(0, str(path.parent))
-            os.chdir(self.workspace)
-            namespace: dict[str, Any] = {"__name__": f"analysis_graph.nodes.{_safe(nid)}",
-                                         "__file__": str(path)}
-            with contextlib.redirect_stdout(buf):
-                exec(compile(source, str(path), "exec"), namespace)
-                result = namespace["run"](**kwargs)
-            outputs = _normalize_outputs(result, node.spec.outputs)
-        except Exception:
-            node.stdout = buf.getvalue()
-            self._finish(node, "error", error=_short_traceback(path), start=start)
+        return _Job(nid, self.resolve(node.file), source, kwargs, cache_key, list(node.spec.outputs))
+
+    def _complete(self, job: "_Job", outcome: "_Outcome") -> None:
+        node = self.nodes.get(job.nid)
+        if node is None:  # removed while it ran
             return
-        finally:
-            os.chdir(old_cwd)
-            if added_path:
-                with contextlib.suppress(ValueError):
-                    sys.path.remove(str(path.parent))
-        node.outputs = outputs
-        node.stdout = buf.getvalue()
-        node.cache_key = cache_key
-        self._finish(node, "done", start=start)
+        node.stdout = outcome.stdout
+        if outcome.error is not None:
+            self._finish(node, "error", error=outcome.error, start=outcome.start)
+            return
+        node.outputs = outcome.outputs
+        node.cache_key = job.cache_key
+        self._finish(node, "done", start=outcome.start)
 
     def _prepare(self, nid: str) -> tuple[dict[str, Any], str | None, tuple[str, str] | None]:
         """Gather a node's inputs and compute its cache key without running it.
@@ -427,9 +524,12 @@ class Graph:
 
     # --------------------------------------------------------- persistence
     def to_dict(self) -> dict:
-        return {"version": FORMAT_VERSION,
-                "nodes": [n.to_dict() for n in self.nodes.values()],
-                "edges": [e.to_dict() for e in self.edges]}
+        d = {"version": FORMAT_VERSION,
+             "nodes": [n.to_dict() for n in self.nodes.values()],
+             "edges": [e.to_dict() for e in self.edges]}
+        if self.max_workers is not None:
+            d["max_workers"] = self.max_workers
+        return d
 
     def save(self, path: str | Path | None = None) -> Path:
         target = Path(path).resolve() if path else self.path
@@ -458,7 +558,8 @@ class Graph:
         """Open a ``.graph.json`` file, restoring saved results unless ``save_results=False``."""
         path = Path(path).resolve()
         data = json.loads(path.read_text(encoding="utf-8"))
-        g = cls(workspace or path.parent, path=path, save_results=save_results)
+        g = cls(workspace or path.parent, path=path, save_results=save_results,
+                max_workers=data.get("max_workers"))
         for n in data.get("nodes", []):
             file = (path.parent / n["file"]).resolve()
             node = Node(id=n["id"], file=g.relpath(file), x=n.get("x", 0), y=n.get("y", 0),
@@ -509,6 +610,110 @@ class Graph:
 
     def __repr__(self) -> str:
         return f"<Graph {len(self.nodes)} nodes, {len(self.edges)} edges, workspace={self.workspace}>"
+
+
+@dataclass
+class _Job:
+    """Everything a worker thread needs to run one node, without touching the graph."""
+    nid: str
+    path: Path
+    source: str
+    kwargs: dict[str, Any]
+    cache_key: str | None
+    outputs: list[str]
+
+
+@dataclass
+class _Outcome:
+    outputs: dict[str, Any]
+    error: str | None
+    stdout: str
+    start: float
+
+
+def _execute(job: _Job) -> _Outcome:
+    """Run a node's code. Safe to call from any thread."""
+    buf = io.StringIO()
+    start = time.perf_counter()
+    namespace: dict[str, Any] = {"__name__": f"analysis_graph.nodes.{_safe(job.nid)}",
+                                 "__file__": str(job.path)}
+    try:
+        with _capture_stdout(buf):
+            exec(compile(job.source, str(job.path), "exec"), namespace)
+            result = namespace["run"](**job.kwargs)
+        outputs = _normalize_outputs(result, job.outputs)
+    except (Exception, SystemExit):
+        return _Outcome({}, _short_traceback(job.path), buf.getvalue(), start)
+    return _Outcome(outputs, None, buf.getvalue(), start)
+
+
+class _ThreadStdout:
+    """Stands in for ``sys.stdout`` during a run, sending each thread's prints to its own buffer."""
+
+    def __init__(self, fallback):
+        self._fallback = fallback
+        self._local = threading.local()
+
+    def _target(self):
+        return getattr(self._local, "buf", None) or self._fallback
+
+    def write(self, text):
+        return self._target().write(text)
+
+    def writelines(self, lines):
+        return self._target().writelines(lines)
+
+    def flush(self):
+        return self._target().flush()
+
+    def __getattr__(self, name):
+        return getattr(self._fallback, name)
+
+
+_env_lock = threading.RLock()
+
+
+@contextlib.contextmanager
+def _run_environment(workspace: Path, dirs: set[str]):
+    """Working directory, ``sys.path`` entries and per-thread stdout for a run.
+
+    The working directory and ``sys.path`` are process-wide, so they are set once for the
+    whole run (every step runs with the graph's folder as its working directory) rather
+    than per step.
+    """
+    with _env_lock:
+        old_cwd = os.getcwd()
+        added = [d for d in sorted(dirs) if d not in sys.path]
+        sys.path[:0] = added
+        os.chdir(workspace)
+        old_stdout = sys.stdout
+        if not isinstance(sys.stdout, _ThreadStdout):
+            sys.stdout = _ThreadStdout(old_stdout)
+    try:
+        yield
+    finally:
+        with _env_lock:
+            os.chdir(old_cwd)
+            for d in added:
+                with contextlib.suppress(ValueError):
+                    sys.path.remove(d)
+            if sys.stdout is not old_stdout and isinstance(sys.stdout, _ThreadStdout):
+                sys.stdout = old_stdout
+
+
+@contextlib.contextmanager
+def _capture_stdout(buf: io.StringIO):
+    router = sys.stdout
+    if not isinstance(router, _ThreadStdout):  # called outside a run
+        with contextlib.redirect_stdout(buf):
+            yield
+        return
+    previous = getattr(router._local, "buf", None)
+    router._local.buf = buf
+    try:
+        yield
+    finally:
+        router._local.buf = previous
 
 
 def _split_port(ref: str) -> tuple[str, str]:
