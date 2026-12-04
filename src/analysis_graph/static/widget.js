@@ -4,6 +4,13 @@
 const GRID = 20; // minor grid spacing in world units; nodes snap to it
 const MAJOR = 5; // a major line every 5 minor lines
 
+// VS Code notebooks: desktop serves outputs from vscode-webview://, while VS Code for the Web
+// (and code-server) uses https, so also look for the widget loader VS Code's Jupyter support adds.
+function inVSCode() {
+  return location.protocol.startsWith("vscode") || typeof globalThis.acquireVsCodeApi === "function" ||
+    !!(globalThis.vscIPyWidgets8 || globalThis.vscIPyWidgets7 || globalThis.ipywidgetsKernel);
+}
+
 function h(tag, attrs = {}, ...children) {
   const el = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs)) {
@@ -69,7 +76,9 @@ function render({ model, el }) {
     h("div", { class: "ag-side-title" }, "Python files"),
     fileFilter,
     fileList,
-    h("div", { class: "ag-hint" }, "Drag a file onto the grid, or drop .py files from your computer. Drag from an output ● to an input ● to connect."));
+    h("div", { class: "ag-hint" }, inVSCode()
+      ? "Drag a file onto the grid. To drop .py files from VS Code's Explorer or your computer, hold Shift as you drop. Drag from an output ● to an input ● to connect."
+      : "Drag a file onto the grid, or drop .py files from your computer. Drag from an output ● to an input ● to connect."));
 
   // Edges live in a full-size SVG behind the nodes, drawn in world coordinates through a
   // transformed <g>. (A tiny overflow:visible SVG inside the transformed world gets clipped
@@ -649,10 +658,6 @@ function render({ model, el }) {
   }
 
   // ------------------------------------------------------------ Jupyter links
-  function inVSCode() {
-    return location.protocol.startsWith("vscode") || typeof globalThis.acquireVsCodeApi === "function";
-  }
-
   function jupyterServer() {
     if (inVSCode()) return null;
     let page = null;
