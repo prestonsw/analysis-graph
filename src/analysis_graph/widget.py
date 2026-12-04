@@ -9,6 +9,7 @@ from typing import Any
 import anywidget
 import traitlets
 
+from . import links
 from .graph import Graph, GraphError
 from .preview import preview
 
@@ -32,6 +33,7 @@ class GraphWidget(anywidget.AnyWidget):
         self.graph = graph or Graph(".")
         self.autosave = autosave
         self._notice_seq = 0
+        self._servers: list[dict] | None = None
         self.graph.on_change(self._on_graph_change)
         self.on_msg(self._on_frontend_msg)
         self._push_structure()
@@ -77,7 +79,22 @@ class GraphWidget(anywidget.AnyWidget):
             "stdout": n.stdout[-4000:],
             "duration": n.duration,
             "previews": {k: preview(v) for k, v in n.outputs.items()} if n.state == "done" else {},
+            "links": self._image_links(node_id),
         }
+
+    def _image_links(self, node_id: str) -> dict:
+        """For outputs saved as images: where a click on the preview should go."""
+        n = self.graph.nodes[node_id]
+        out = {}
+        for port in (n.outputs if n.state == "done" else {}):
+            path = self.graph.saved_image(node_id, port)
+            if path is None:
+                continue
+            if self._servers is None:
+                self._servers = links.jupyter_servers()
+            out[port] = {"path": str(path), "version": n.cache_key,
+                         "servers": links.server_paths(path, self._servers)}
+        return out
 
     def _push_status(self, node_id: str | None = None) -> None:
         if node_id is None:
@@ -149,6 +166,20 @@ class GraphWidget(anywidget.AnyWidget):
 
     def _msg_remove(self, msg):
         self.graph.remove(msg["id"])
+
+    def _msg_open_output(self, msg):
+        """Open an output's image in the computer's default viewer (used where the canvas
+        can't link to the file itself, e.g. in VS Code)."""
+        node_id, port = msg["id"], msg["port"]
+        path = self.graph.saved_image(node_id, port)
+        if path is None:
+            p = preview(self.graph.output(f"{node_id}.{port}"))
+            if p["kind"] != "png":
+                raise GraphError(f"{node_id}.{port} is not an image")
+            import base64
+
+            path = links.temp_png(base64.b64decode(p["data"]), f"{node_id}.{port}")
+        links.open_with_default_app(path)
 
     def _msg_connect(self, msg):
         self.graph.add_edge(msg["source"], msg["source_port"], msg["target"], msg["target_port"])

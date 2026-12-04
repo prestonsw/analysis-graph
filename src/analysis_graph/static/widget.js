@@ -161,11 +161,56 @@ function render({ model, el }) {
     return set;
   }
 
-  function previewEl(p) {
+  function previewEl(p, nodeId, port, link) {
     if (!p) return null;
-    if (p.kind === "png") return h("img", { class: "ag-preview-img", src: `data:image/png;base64,${p.data}` });
+    if (p.kind === "png") return imagePreview(p, nodeId, port, link);
     if (p.kind === "html") { const d = h("div", { class: "ag-preview-html" }); d.innerHTML = p.data; return d; }
     return h("pre", { class: "ag-preview-text" }, p.data);
+  }
+
+  // Clicking a plot opens the image file itself. In JupyterLab / Notebook that is the saved
+  // PNG served at <base>/files/..., in a new tab. Elsewhere (VS Code has no Jupyter page)
+  // the kernel opens the file in the computer's image viewer.
+  function imagePreview(p, nodeId, port, link) {
+    const img = h("img", { class: "ag-preview-img", src: `data:image/png;base64,${p.data}` });
+    const url = link && jupyterFileUrl(link);
+    if (url) {
+      return h("a", { class: "ag-preview-link", href: url, target: "_blank", rel: "noopener", title: `Open ${link.path}` }, img);
+    }
+    const title = link ? `Open ${link.path}` : "Open this image";
+    return h("a", { class: "ag-preview-link", href: "#", title, onclick: (e) => {
+      e.preventDefault();
+      if (!link && !inVSCode()) {
+        // not saved to disk: show the in-memory image in a new tab
+        const bytes = Uint8Array.from(atob(p.data), (c) => c.charCodeAt(0));
+        const w = window.open(URL.createObjectURL(new Blob([bytes], { type: "image/png" })), "_blank");
+        if (w) return;
+      }
+      model.send({ type: "open_output", id: nodeId, port });
+    } }, img);
+  }
+
+  function inVSCode() {
+    return location.protocol.startsWith("vscode") || typeof globalThis.acquireVsCodeApi === "function";
+  }
+
+  function jupyterPage() {
+    try {
+      const cfg = document.getElementById("jupyter-config-data");
+      return cfg ? JSON.parse(cfg.textContent) : null;
+    } catch { return null; }
+  }
+
+  function jupyterFileUrl(link) {
+    if (inVSCode()) return null;
+    const page = jupyterPage();
+    if (!page || !link.servers?.length) return null;
+    const base = page.baseUrl || "/";
+    const port = Number(location.port || (location.protocol === "https:" ? 443 : 80));
+    const server = link.servers.find((s) => s.base_url === base && s.port === port)
+      || link.servers.find((s) => s.base_url === base) || link.servers[0];
+    const rel = server.rel.split("/").map(encodeURIComponent).join("/");
+    return `${location.origin}${base.replace(/\/?$/, "/")}files/${rel}?v=${encodeURIComponent(link.version || "")}`;
   }
 
   function buildNode(n, st, connected) {
@@ -218,7 +263,7 @@ function render({ model, el }) {
       const det = h("details", { class: "ag-results", open },
         h("summary", {}, state === "done" ? `Outputs${st.duration != null ? ` · ${fmtDur(st.duration)}` : ""}` : "Printed output"));
       for (const k of keys) {
-        det.append(h("div", { class: "ag-preview" }, h("div", { class: "ag-preview-label" }, `${k} `, h("span", { class: "ag-type" }, previews[k].type)), previewEl(previews[k])));
+        det.append(h("div", { class: "ag-preview" }, h("div", { class: "ag-preview-label" }, `${k} `, h("span", { class: "ag-type" }, previews[k].type)), previewEl(previews[k], n.id, k, st.links?.[k])));
       }
       if (st?.stdout) det.append(h("div", { class: "ag-preview" }, h("div", { class: "ag-preview-label" }, "printed"), h("pre", { class: "ag-preview-text ag-stdout" }, st.stdout)));
       det.addEventListener("toggle", () => outputsOpen.set(n.id, det.open));

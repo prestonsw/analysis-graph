@@ -353,6 +353,18 @@ class Graph:
         base = self.results_dir
         return base / node_id if base else None
 
+    def saved_image(self, node_id: str, port: str) -> Path | None:
+        """The saved PNG for an output (e.g. a figure), if the node's current result is on disk."""
+        node = self.nodes[node_id]
+        folder = self.results_folder(node_id)
+        if node.state != "done" or folder is None:
+            return None
+        meta = _results.read_meta(folder)
+        if not meta or meta.get("cache_key") != node.cache_key:
+            return None
+        view = meta.get("outputs", {}).get(port, {}).get("view")
+        return folder / view if view and (folder / view).is_file() else None
+
     def _store_results(self, node: Node) -> None:
         folder = self.results_folder(node.id)
         if not self.save_results or folder is None:

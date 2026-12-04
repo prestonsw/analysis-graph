@@ -77,6 +77,9 @@ my_analysis.results/
     figure.pkl          ... the figure object itself, used to reload it
 ```
 
+Click a plot on a card to open its saved PNG. In JupyterLab and Jupyter Notebook it opens
+in a new browser tab. In VS Code it opens in your computer's default image viewer.
+
 Each output gets a format that suits it: `.json` for plain data, `.txt` for long text,
 `.npy` for NumPy arrays, `.parquet` for pandas tables (pickle if `pyarrow` isn't
 installed), PNG + pickle for matplotlib figures, and pickle for anything else.
@@ -156,6 +159,7 @@ src/analysis_graph/
   spec.py        reads a file's inputs/outputs with `ast` (no code is run)
   graph.py       nodes, edges, cycle checks, cached topological execution, save/load
   results.py     writes each node's outputs to <name>.results/ and reads them back
+  links.py       finds the Jupyter server's /files/ URL for a saved image (click to open)
   preview.py     small previews of results (text, HTML tables, PNG figures)
   widget.py      the anywidget: syncs the graph to the canvas and handles its actions
   static/        the canvas itself: plain ES module + CSS, no build step

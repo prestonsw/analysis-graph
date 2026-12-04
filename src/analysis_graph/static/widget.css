@@ -265,6 +265,8 @@ body.vscode-high-contrast .ag-root {
 .ag-results { border-top: 1px solid var(--ag-border); padding: 4px 8px 8px; cursor: default; user-select: text; }
 .ag-results summary { font-size: 11px; color: var(--ag-muted); cursor: pointer; padding: 2px 0; }
 .ag-preview { margin-top: 4px; }
+.ag-preview-link { display: block; cursor: zoom-in; border-radius: 4px; }
+.ag-preview-link:hover .ag-preview-img, .ag-preview-link:focus-visible .ag-preview-img { outline: 2px solid var(--ag-accent); outline-offset: 1px; }
 .ag-preview-label { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px; font-weight: 600; }
 .ag-type { font-weight: 400; color: var(--ag-muted); }
 .ag-preview-text {
