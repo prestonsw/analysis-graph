@@ -390,3 +390,23 @@ body.vscode-dark .ag-code-text .nc, body.vscode-dark .ag-code-text .nd { color: 
 .ag-skip-note.ag-warn { color: var(--ag-run); }
 .ag-edge-skipped { stroke: var(--ag-stale); stroke-dasharray: 2 4; }
 .ag-btn.ag-unskip { border-style: dashed; color: var(--ag-muted); }
+/* ------------------------------------------------------------ code editing */
+/* A transparent textarea sits exactly over the highlighted <pre>; both must share font metrics. */
+.ag-edit-grid { min-height: 100%; }
+.ag-edit-stack { position: relative; flex: 1; min-width: 0; }
+.ag-root pre.ag-edit-hl { pointer-events: none; padding-bottom: 40px; }
+.ag-root textarea.ag-edit-input {
+  position: absolute; inset: 0;
+  width: 100%; height: 100%;
+  margin: 0; padding: 0 16px 0 0; border: none; outline: none; resize: none; overflow: hidden;
+  font: inherit; line-height: inherit; letter-spacing: inherit; tab-size: 4; white-space: pre;
+  background: transparent; color: transparent; caret-color: var(--ag-ink);
+  -webkit-text-fill-color: transparent;
+}
+.ag-root textarea.ag-edit-input::selection { background: rgba(31, 122, 140, 0.25); -webkit-text-fill-color: transparent; }
+.ag-code.ag-editing .ag-code-head { box-shadow: inset 0 -2px 0 var(--ag-accent); }
+.ag-code.ag-editing { --ag-code-bg: #ffffff; }
+.ag-code.ag-dirty .ag-code-title::after { content: " ●"; color: var(--ag-run); }
+.ag-btn:disabled { opacity: 0.5; cursor: default; }
+body[data-jp-theme-light="false"] .ag-code.ag-editing,
+body.vscode-dark .ag-code.ag-editing { --ag-code-bg: #10171e; }

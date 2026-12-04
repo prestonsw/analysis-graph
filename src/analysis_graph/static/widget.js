@@ -41,6 +41,37 @@ function s(tag, attrs = {}) {
 
 const snap = (v) => Math.round(v / GRID) * GRID;
 
+// A small Python highlighter for the code editor (the read-only view uses Pygments in Python).
+// Class names match Pygments' short names so one stylesheet colours both.
+const PY_KEYWORDS = new Set("and as assert async await break class continue def del elif else except finally for from global if import in is lambda nonlocal not or pass raise return try while with yield match case".split(" "));
+const PY_CONSTS = new Set(["True", "False", "None"]);
+const PY_BUILTINS = new Set("abs all any bool bytes callable chr dict dir divmod enumerate filter float format frozenset getattr hasattr hash hex id input int isinstance issubclass iter len list map max min next object open ord pow print range repr reversed round set setattr slice sorted str sum super tuple type vars zip self cls Exception ValueError TypeError KeyError IndexError RuntimeError".split(" "));
+const PY_TOKEN = /(#[^\n]*)|([rbuRBUfF]{0,2}(?:"""[\s\S]*?(?:"""|$(?![\s\S]))|'\'\'[\s\S]*?(?:'\'\'|$(?![\s\S]))|"(?:\\.|[^"\\\n])*"?|'(?:\\.|[^'\\\n])*'?))|(@[\w.]+)|(\b(?:0[xob][\da-f_]+|\d[\d_]*\.?[\d_]*(?:e[+-]?\d+)?j?|\.\d[\d_]*(?:e[+-]?\d+)?j?)\b)|([A-Za-z_]\w*)/gi;
+const escHtml = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
+function highlightPy(code) {
+  let out = "", last = 0, prevWord = "", m;
+  PY_TOKEN.lastIndex = 0;
+  while ((m = PY_TOKEN.exec(code))) {
+    if (m[0] === "") { PY_TOKEN.lastIndex++; continue; }
+    out += escHtml(code.slice(last, m.index));
+    last = m.index + m[0].length;
+    let cls = "";
+    if (m[1]) cls = "c1";
+    else if (m[2]) cls = /^[rbuRBUfF]{0,2}("""|\'\'\')/.test(m[2]) ? "sd" : "s2";
+    else if (m[3]) cls = "nd";
+    else if (m[4]) cls = "mi";
+    else if (m[5]) {
+      const w = m[5];
+      cls = prevWord === "def" ? "nf" : prevWord === "class" ? "nc" : PY_KEYWORDS.has(w) ? "k" : PY_CONSTS.has(w) ? "kc" : PY_BUILTINS.has(w) ? "nb" : "";
+      prevWord = w;
+    }
+    if (!m[5]) prevWord = "";
+    out += cls ? `<span class="${cls}">${escHtml(m[0])}</span>` : escHtml(m[0]);
+  }
+  return out + escHtml(code.slice(last));
+}
+
 function render({ model, el }) {
   const view = { x: 40, y: 40, z: 1 };
   const nodeEls = new Map(); // id -> { el, sig }
@@ -101,17 +132,20 @@ function render({ model, el }) {
   const world = h("div", { class: "ag-world" });
   const empty = h("div", { class: "ag-empty" }, h("div", { class: "ag-empty-title" }, "Drop Python files here"), h("div", {}, "Each file needs a run(...) function. Its parameters become inputs, and what it returns becomes outputs."));
   const viewport = h("div", { class: "ag-viewport", tabindex: "0" }, edgeSvg, world, empty);
-  // Code viewer: a read-only panel that slides over the right side of the canvas.
+  // Code panel: slides over the right side of the canvas to read, and edit, a node's .py file.
   let viewing = null; // { id } for a node, or { file } for a workspace file
   const codeTitle = h("div", { class: "ag-code-title" });
   const codeFile = h("div", { class: "ag-code-file" });
   const codeBody = h("div", { class: "ag-code-body", tabindex: "0" });
   const copyBtn = h("button", { class: "ag-btn", title: "Copy the code", onclick: () => copyCode() }, "Copy");
+  const editBtn = h("button", { class: "ag-btn", title: "Edit this file", onclick: () => startEdit() }, "✎ Edit");
+  const saveCodeBtn = h("button", { class: "ag-btn ag-primary", style: "display:none", title: "Save to the .py file (Ctrl/⌘+S)", onclick: () => saveEdit() }, "Save");
+  const cancelBtn = h("button", { class: "ag-btn", style: "display:none", title: "Discard your changes", onclick: () => cancelEdit() }, "Cancel");
+  const reloadCodeBtn = h("button", { class: "ag-btn", title: "Re-read this file from disk", onclick: () => viewing && requestSource(viewing) }, "↻");
   const codePanel = h("div", { class: "ag-code", "aria-hidden": "true" },
     h("div", { class: "ag-code-head" },
       h("div", { class: "ag-code-names" }, codeTitle, codeFile),
-      copyBtn,
-      h("button", { class: "ag-btn", title: "Re-read this file from disk", onclick: () => viewing && requestSource(viewing) }, "↻"),
+      editBtn, saveCodeBtn, cancelBtn, copyBtn, reloadCodeBtn,
       h("button", { class: "ag-btn ag-icon", title: "Close (Esc)", onclick: () => closeCode() }, "×")),
     codeBody);
   const body = h("div", { class: "ag-body" }, sidebar, viewport, codePanel);
@@ -585,9 +619,12 @@ function render({ model, el }) {
 
   function openCode(target) {
     if (viewing && viewing.id === target.id && viewing.file === target.file && viewing.port === target.port && codePanel.classList.contains("ag-open")) return;
+    if (!leaveEdit()) return;
     viewing = target;
     viewingVersion = null;
     copyBtn.style.display = target.port ? "none" : "";
+    setEditing(false);
+    editBtn.style.display = "none"; // shown once the code arrives
     codePanel.classList.add("ag-open");
     codePanel.setAttribute("aria-hidden", "false");
     codeTitle.textContent = target.id ? (model.get("nodes").find((n) => n.id === target.id)?.label || target.id) + (target.port ? ` · ${target.port}` : "") : target.file.split("/").pop();
@@ -612,6 +649,8 @@ function render({ model, el }) {
   }
 
   function closeCode() {
+    if (!leaveEdit()) return;
+    setEditing(false);
     viewing = null;
     codePanel.classList.remove("ag-open");
     codePanel.setAttribute("aria-hidden", "true");
@@ -620,7 +659,12 @@ function render({ model, el }) {
 
   function showSource(msg) {
     if (!viewing || viewing.port || (viewing.id ? viewing.id !== msg.id : viewing.file !== msg.file)) return;
+    if (editing) { // a reload while editing: keep the user's text, but note what is on disk now
+      if (msg.code !== editBase) { editBase = msg.code; flash("The file changed on disk. Saving will overwrite it.", "error"); }
+      return;
+    }
     lastCode = msg.code;
+    editBtn.style.display = "";
     const lines = msg.html || msg.code.replace(/\n$/, "").split("\n");
     codeTitle.textContent = msg.label || msg.file.split("/").pop();
     codeFile.textContent = `${msg.file} · ${lines.length} line${lines.length === 1 ? "" : "s"}`;
@@ -651,8 +695,162 @@ function render({ model, el }) {
     if (st?.state === "done" && st.files?.[viewing.port]?.version !== viewingVersion) requestSource(viewing);
   }
 
+  // ------------------------------------------------------------ code editing
+  // A transparent <textarea> over a highlighted <pre>: native caret, selection, undo and
+  // IME, with colours from a small Python highlighter that runs as you type.
+  let editing = false;
+  let editBase = "";      // the file's text when editing started (for conflict checks)
+  let discardArmed = false;
+  let editor = null;      // { ta, pre, gutter }
+
+  function setEditing(on) {
+    editing = on;
+    discardArmed = false;
+    codePanel.classList.toggle("ag-editing", on);
+    saveCodeBtn.style.display = cancelBtn.style.display = on ? "" : "none";
+    editBtn.style.display = on || viewing?.port ? "none" : "";
+    reloadCodeBtn.style.display = on ? "none" : "";
+    markDirty();
+  }
+
+  function isDirty() { return editing && editor && editor.ta.value !== editBase; }
+
+  function markDirty() {
+    const dirty = isDirty();
+    codePanel.classList.toggle("ag-dirty", dirty);
+    saveCodeBtn.disabled = !dirty;
+  }
+
+  // Returns true when it is fine to leave the editor. Unsaved changes need a second try.
+  function leaveEdit() {
+    if (!isDirty()) return true;
+    if (discardArmed) return true;
+    discardArmed = true;
+    flash("You have unsaved changes. Save, or do that again to discard them.", "error");
+    setTimeout(() => { discardArmed = false; }, 4000);
+    return false;
+  }
+
+  function startEdit() {
+    if (!viewing || viewing.port) return;
+    editBase = lastCode;
+    const ta = h("textarea", { class: "ag-edit-input", spellcheck: "false", autocapitalize: "off", autocomplete: "off", wrap: "off", "aria-label": "Python code" });
+    ta.value = lastCode;
+    const pre = h("pre", { class: "ag-code-text ag-edit-hl", "aria-hidden": "true" });
+    const gutter = h("div", { class: "ag-code-gutter" });
+    editor = { ta, pre, gutter };
+    const stack = h("div", { class: "ag-edit-stack" }, pre, ta);
+    codeBody.replaceChildren(h("div", { class: "ag-code-grid ag-edit-grid" }, gutter, stack));
+    ta.addEventListener("input", () => { paintEditor(); markDirty(); });
+    ta.addEventListener("keydown", onEditKey);
+    for (const ev of ["keyup", "input", "click"]) ta.addEventListener(ev, keepCaretVisible);
+    // keep notebook shortcuts (and canvas keys) away from the editor
+    for (const ev of ["keydown", "keyup", "keypress"]) ta.addEventListener(ev, (e) => { if (e.key !== "Escape") e.stopPropagation(); });
+    setEditing(true);
+    paintEditor();
+    ta.focus({ preventScroll: true });
+    ta.setSelectionRange(0, 0);
+  }
+
+  function paintEditor() {
+    const { ta, pre, gutter } = editor;
+    const text = ta.value;
+    const n = text.split("\n").length;
+    if (gutter.childElementCount !== n) gutter.replaceChildren(...Array.from({ length: n }, (_, i) => h("div", {}, String(i + 1))));
+    pre.innerHTML = highlightPy(text) + "\n"; // trailing newline keeps the last empty line's height
+    codeFile.textContent = `${viewing.file || model.get("nodes").find((m) => m.id === viewing.id)?.file || ""} · ${n} line${n === 1 ? "" : "s"}${isDirty() ? " · unsaved" : ""}`;
+  }
+
+  function onEditKey(e) {
+    const ta = e.target;
+    const mod = e.ctrlKey || e.metaKey;
+    if (mod && e.key.toLowerCase() === "s") { e.preventDefault(); saveEdit(); return; }
+    if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); cancelEdit(); return; }
+    const { selectionStart: a, selectionEnd: b, value } = ta;
+    const lineStart = value.lastIndexOf("\n", a - 1) + 1;
+    if (e.key === "Tab") {
+      e.preventDefault();
+      if (a !== b && value.slice(a, b).includes("\n") || e.shiftKey) {
+        // indent / dedent every selected line
+        const end = b > a && value[b - 1] === "\n" ? b - 1 : b;
+        const block = value.slice(lineStart, end);
+        const lines = block.split("\n");
+        const out = lines.map((l) => e.shiftKey ? l.replace(/^ {1,4}/, "") : "    " + l).join("\n");
+        ta.setSelectionRange(lineStart, end);
+        document.execCommand("insertText", false, out) || replaceRange(ta, lineStart, end, out);
+        ta.setSelectionRange(lineStart, lineStart + out.length);
+      } else {
+        const spaces = " ".repeat(4 - ((a - lineStart) % 4));
+        document.execCommand("insertText", false, spaces) || replaceRange(ta, a, b, spaces);
+      }
+      paintEditor(); markDirty();
+    } else if (e.key === "Enter" && !mod && !e.shiftKey && !e.altKey) {
+      e.preventDefault();
+      const line = value.slice(lineStart, a);
+      let indent = line.match(/^[ \t]*/)[0];
+      if (/:\s*(#.*)?$/.test(line)) indent += "    ";
+      document.execCommand("insertText", false, "\n" + indent) || replaceRange(ta, a, b, "\n" + indent);
+      paintEditor(); markDirty();
+    } else if (e.key === "Backspace" && a === b && a > lineStart && /^ +$/.test(value.slice(lineStart, a))) {
+      // delete back to the previous indent stop
+      e.preventDefault();
+      const w = (a - lineStart) % 4 || 4;
+      ta.setSelectionRange(a - w, a);
+      document.execCommand("delete") || replaceRange(ta, a - w, a, "");
+      paintEditor(); markDirty();
+    }
+  }
+
+  // The textarea never scrolls itself (it is as big as the code), so scroll the panel to the caret.
+  function keepCaretVisible() {
+    if (!editor) return;
+    const { ta, pre } = editor;
+    const before = ta.value.slice(0, ta.selectionEnd);
+    const line = before.split("\n").length - 1;
+    const col = before.length - before.lastIndexOf("\n") - 1;
+    const cs = getComputedStyle(pre);
+    const lh = parseFloat(cs.lineHeight) || 18;
+    const cw = lh * 0.42; // close enough to a monospace character width for scrolling
+    const top = pre.getBoundingClientRect().top - codeBody.getBoundingClientRect().top + codeBody.scrollTop + line * lh;
+    if (top < codeBody.scrollTop) codeBody.scrollTop = top - lh;
+    else if (top + lh > codeBody.scrollTop + codeBody.clientHeight) codeBody.scrollTop = top + 2 * lh - codeBody.clientHeight;
+    const left = ta.getBoundingClientRect().left - codeBody.getBoundingClientRect().left + codeBody.scrollLeft + col * cw;
+    if (left > codeBody.scrollLeft + codeBody.clientWidth - 30) codeBody.scrollLeft = left - codeBody.clientWidth + 60;
+    else if (left < codeBody.scrollLeft + 50) codeBody.scrollLeft = Math.max(0, left - 80);
+  }
+
+  // fallback where execCommand is unavailable (it keeps the browser's undo history when it works)
+  function replaceRange(ta, a, b, text) {
+    ta.setRangeText(text, a, b, "end");
+    return true;
+  }
+
+  function saveEdit() {
+    if (!isDirty()) return;
+    const code = editor.ta.value;
+    flash("Saving…");
+    model.send({ type: "save_source", ...(viewing.id ? { id: viewing.id } : { file: viewing.file }), code, base: editBase });
+  }
+
+  function cancelEdit() {
+    if (!leaveEdit()) return;
+    setEditing(false);
+    editor = null;
+    requestSource(viewing);
+  }
+
+  // After a save the server sends the file back; leave edit mode only if it matches what we saved.
+  function onSourceSaved(msg) {
+    if (!editing || !editor) return false;
+    if (msg.code !== editor.ta.value) return false;
+    setEditing(false);
+    editor = null;
+    return true;
+  }
+
   async function copyCode() {
-    try { await navigator.clipboard.writeText(lastCode); flash("Code copied"); }
+    const text = editing && editor ? editor.ta.value : lastCode;
+    try { await navigator.clipboard.writeText(text); flash("Code copied"); }
     catch { flash("Copy failed: select the code and copy it instead", "error"); }
   }
 
@@ -660,6 +858,7 @@ function render({ model, el }) {
   // document and accept keys aimed at this widget or at the cell that holds it.
   const onEsc = (e) => {
     if (e.key !== "Escape" || !viewing || e.target.closest?.("input, textarea") || menu.classList.contains("ag-show")) return;
+    if (editing) return;
     if (!(root.contains(e.target) || e.target.contains?.(root))) return;
     e.stopPropagation(); e.preventDefault();
     closeCode();
@@ -667,7 +866,7 @@ function render({ model, el }) {
   document.addEventListener("keydown", onEsc, true);
 
   const onCustom = (msg) => {
-    if (msg?.type === "source") showSource(msg);
+    if (msg?.type === "source") { onSourceSaved(msg); showSource(msg); }
     else if (msg?.type === "image") showImage(msg);
   };
   codeFile.addEventListener("contextmenu", (e) => { if (viewing && (!viewing.port || model.get("status")[viewing.id]?.files?.[viewing.port])) showMenu(e, viewing); });

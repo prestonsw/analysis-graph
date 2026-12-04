@@ -49,9 +49,13 @@ The sidebar lists the `.py` files in the folder that holds the graph file.
   that cache.
 * **Skip steps:** ⏭ on a card, or select cards (click, Shift-click for more) and press
   **S**, to leave them out of runs (see [Skipping steps](#skipping-steps)).
-* **Read the code:** click a node card (or its `</>` button), or click a file in the
-  sidebar, to open its source in a read-only panel with line numbers and syntax
-  highlighting. **Copy** copies it, ↻ re-reads it from disk, and × or Esc closes it.
+* **Read and edit the code:** click a node card (or its `</>` button), or click a file in
+  the sidebar, to open its source in a panel with line numbers and syntax highlighting.
+  **✎ Edit** makes it editable (Tab indents, Enter keeps the indent). **Save** (Ctrl/⌘+S)
+  writes the `.py` file, updates the inputs and outputs of every card that uses it, and
+  marks them to re-run. **Cancel** or Esc discards your changes (press it twice if there
+  are unsaved edits). If the file was changed elsewhere since you opened it, Save refuses
+  instead of overwriting. **Copy** copies the code, ↻ re-reads it from disk, × closes it.
 * **View a plot:** click a plot on a card to see it full size in the same panel. It
   updates when the step re-runs.
 * **Find a file:** right-click a card, a sidebar file, or a saved output for

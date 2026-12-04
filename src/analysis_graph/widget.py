@@ -314,6 +314,38 @@ class GraphWidget(anywidget.AnyWidget):
             "html": highlight_python(code),
         })
 
+    def _msg_save_source(self, msg):
+        """Write code edited in the side panel back to its .py file.
+
+        ``base`` is the text the editor started from. If the file changed on disk since
+        then (edited elsewhere), nothing is written and the user is told to reload.
+        """
+        node_id = msg.get("id")
+        file = self.graph.nodes[node_id].file if node_id else msg["file"]
+        if not node_id and file not in self.graph.python_files():
+            raise GraphError(f"Not a Python file in the workspace: {file}")
+        path = self.graph.resolve(file)
+        try:
+            current = path.read_text(encoding="utf-8")
+        except OSError as exc:
+            raise GraphError(f"Could not read {file}: {exc}") from exc
+        if msg.get("base") is not None and current != msg["base"]:
+            raise GraphError(f"{Path(file).name} changed on disk since you opened it. "
+                             "Copy your edits, press ↻ to reload, then paste them back.")
+        code = msg["code"]
+        if current != code:
+            path.write_text(code, encoding="utf-8")
+        # every card that uses this file picks up its new inputs/outputs and must re-run
+        for nid, node in self.graph.nodes.items():
+            if self.graph.resolve(node.file) == path:
+                self.graph.refresh(nid)
+                self.graph._mark_stale(nid)
+        self._push_structure()
+        self._push_status()
+        self._autosave()
+        self._msg_source({"id": node_id} if node_id else {"file": file})
+        self._notify(f"Saved {path.name}")
+
     def _msg_save(self, msg):
         path = msg.get("path") or self.graph.path or "analysis.graph.json"
         saved = self.graph.save(path)
