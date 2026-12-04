@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable
 
 from . import results as _results
+from . import snowflake_session as _sf
 from .spec import NodeSpec, parse_source
 
 FORMAT_VERSION = 1
@@ -83,7 +84,7 @@ class Graph:
 
     def __init__(self, workspace: str | Path = ".", path: str | Path | None = None,
                  save_results: bool = True, results_dir: str | Path | None = None,
-                 max_workers: int | None = None):
+                 max_workers: int | None = None, snowflake: str | dict | None = None):
         self.workspace = Path(workspace).resolve()
         self.path = Path(path).resolve() if path else None
         #: write each node's outputs to disk after it runs (see ``results_dir``)
@@ -96,6 +97,50 @@ class Graph:
         #: parallel runs off
         self.max_workers = max_workers
         self._queued: set[str] = set()
+        self._snowflake_settings: dict[str, Any] = {}
+        self._snowflake: _sf.Snowflake | None = None
+        if snowflake is not None:
+            self.configure_snowflake(snowflake)
+
+    # -------------------------------------------------------------- snowflake
+    @property
+    def snowflake(self) -> "_sf.Snowflake":
+        """The Snowflake session shared by every step that has an ``sf`` parameter.
+
+        It connects the first time a step (or you) uses it, then stays open.
+        """
+        if self._snowflake is None:
+            self._snowflake = _sf.Snowflake(self._snowflake_settings)
+        return self._snowflake
+
+    @snowflake.setter
+    def snowflake(self, session: "_sf.Snowflake") -> None:
+        """Use an existing session (or a test double) for this graph's steps."""
+        self._snowflake = session
+
+    @property
+    def snowflake_settings(self) -> dict[str, Any]:
+        return dict(self._snowflake_settings)
+
+    def configure_snowflake(self, connection_name: str | dict | None = None, **settings: Any) -> None:
+        """Choose how this graph connects to Snowflake. Saved in the ``.graph.json`` file.
+
+        ``connection_name`` names a connection in ``connections.toml``; leave it out for the
+        default connection. Other keyword arguments override non-secret settings, e.g.
+        ``warehouse="ANALYTICS_WH"``, ``role="ANALYST"``, ``authenticator="externalbrowser"``.
+        Passwords, keys and tokens are refused: keep those in ``connections.toml``.
+        """
+        if isinstance(connection_name, dict):
+            settings = {**connection_name, **settings}
+        elif connection_name:
+            settings = {"connection_name": connection_name, **settings}
+        new = _sf.check_settings(settings)
+        if new == self._snowflake_settings:
+            return
+        self._snowflake_settings = new
+        if self._snowflake is not None:
+            self._snowflake.close()
+            self._snowflake = None
 
     # ------------------------------------------------------------------ files
     def resolve(self, file: str | Path) -> Path:
@@ -349,6 +394,9 @@ class Graph:
                 if job.nid in self.nodes:
                     self._finish(self.nodes[job.nid], "error",
                                  error="Interrupted. The step may still be finishing in the background.")
+            if self._snowflake is not None:  # stop queries still running in Snowflake
+                with contextlib.suppress(Exception):
+                    self._snowflake.cancel_running()
             raise
         finally:
             if pool is not None:
@@ -375,7 +423,10 @@ class Graph:
         node.state, node.error, node.stdout = "running", None, ""
         self._queued.discard(nid)
         self._emit(nid)
-        return _Job(nid, self.resolve(node.file), source, kwargs, cache_key, list(node.spec.outputs))
+        if node.spec.uses_snowflake:
+            kwargs = {**kwargs, _sf.PARAM: self.snowflake}
+        return _Job(nid, self.resolve(node.file), source, kwargs, cache_key, list(node.spec.outputs),
+                    self.snowflake)
 
     def _complete(self, job: "_Job", outcome: "_Outcome") -> None:
         node = self.nodes.get(job.nid)
@@ -418,7 +469,10 @@ class Graph:
             source = self.source(nid)
         except OSError as exc:
             return {}, None, ("error", str(exc))
-        key_material = json.dumps([source, _jsonable(node.params), sorted(upstream_keys)], default=repr)
+        material = [source, _jsonable(node.params), sorted(upstream_keys)]
+        if node.spec.uses_snowflake and self._snowflake_settings:
+            material.append(self._snowflake_settings)  # another account means other data
+        key_material = json.dumps(material, default=repr)
         return kwargs, hashlib.sha256(key_material.encode()).hexdigest()[:16], None
 
     def _finish(self, node: Node, state: str, error: str | None = None, start: float | None = None):
@@ -529,6 +583,8 @@ class Graph:
              "edges": [e.to_dict() for e in self.edges]}
         if self.max_workers is not None:
             d["max_workers"] = self.max_workers
+        if self._snowflake_settings:
+            d["snowflake"] = dict(self._snowflake_settings)
         return d
 
     def save(self, path: str | Path | None = None) -> Path:
@@ -554,12 +610,14 @@ class Graph:
 
     @classmethod
     def load(cls, path: str | Path, workspace: str | Path | None = None,
-             save_results: bool = True) -> "Graph":
+             save_results: bool = True, snowflake: str | dict | None = None) -> "Graph":
         """Open a ``.graph.json`` file, restoring saved results unless ``save_results=False``."""
         path = Path(path).resolve()
         data = json.loads(path.read_text(encoding="utf-8"))
         g = cls(workspace or path.parent, path=path, save_results=save_results,
-                max_workers=data.get("max_workers"))
+                max_workers=data.get("max_workers"), snowflake=data.get("snowflake"))
+        if snowflake is not None:
+            g.configure_snowflake(snowflake)
         for n in data.get("nodes", []):
             file = (path.parent / n["file"]).resolve()
             node = Node(id=n["id"], file=g.relpath(file), x=n.get("x", 0), y=n.get("y", 0),
@@ -621,6 +679,7 @@ class _Job:
     kwargs: dict[str, Any]
     cache_key: str | None
     outputs: list[str]
+    snowflake: Any = None  # the graph's Snowflake session, for ag.snowflake()
 
 
 @dataclass
@@ -637,6 +696,8 @@ def _execute(job: _Job) -> _Outcome:
     start = time.perf_counter()
     namespace: dict[str, Any] = {"__name__": f"analysis_graph.nodes.{_safe(job.nid)}",
                                  "__file__": str(job.path)}
+    previous_sf = getattr(_sf._current, "session", None)
+    _sf._current.session = job.kwargs.get(_sf.PARAM, job.snowflake)
     try:
         with _capture_stdout(buf):
             exec(compile(job.source, str(job.path), "exec"), namespace)
@@ -644,6 +705,8 @@ def _execute(job: _Job) -> _Outcome:
         outputs = _normalize_outputs(result, job.outputs)
     except (Exception, SystemExit):
         return _Outcome({}, _short_traceback(job.path), buf.getvalue(), start)
+    finally:
+        _sf._current.session = previous_sf
     return _Outcome(outputs, None, buf.getvalue(), start)
 
 

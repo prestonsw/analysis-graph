@@ -160,6 +160,105 @@ def run(values, window: int = 10):     # inputs: values (required), window (defa
 The same file can be dropped on the grid more than once, for example to compare two
 window sizes side by side.
 
+## Snowflake
+
+Steps can share **one Snowflake connection**. Add a parameter called `sf` to `run`, and
+the graph passes in its session (it is not an input port, so nothing needs wiring):
+
+```python
+"""Driver table: orders from the last N days."""
+
+def run(sf, days: int = 90):
+    return {"orders": sf.create_table("analytics.drivers.recent_orders", f"""
+        SELECT order_id, customer_id, amount
+        FROM raw.sales.orders
+        WHERE order_date >= DATEADD(day, -{int(days)}, CURRENT_DATE)
+    """)}
+```
+
+`create_table` runs `CREATE OR REPLACE TABLE ... AS <query>` and returns the table's name.
+Wire that name into the next step and use it in its SQL. The data stays in Snowflake and
+only the name travels along the graph, so driver tables can be built on other driver
+tables without pulling anything down:
+
+```python
+def run(sf, orders):                       # orders = "analytics.drivers.recent_orders"
+    return {"customers": sf.create_table("analytics.drivers.customers", f"""
+        SELECT customer_id, COUNT(*) AS orders, SUM(amount) AS revenue
+        FROM {orders} GROUP BY 1
+    """)}
+```
+
+Bring data down only at the end, with `sf.query(...)`, which returns a pandas DataFrame
+for a chart step to plot.
+
+| `sf.` | does |
+| --- | --- |
+| `create_table(name, sql, kind="table")` | `CREATE OR REPLACE [TRANSIENT\|TEMPORARY] TABLE name AS sql`, returns `name` |
+| `create_view(name, sql)` | the same for a view |
+| `query(sql, params=None)` | runs a query, returns a DataFrame |
+| `table(name, limit=None)` | downloads a table as a DataFrame |
+| `execute(sql, params=None)` | runs any statement, returns its rows as tuples |
+| `cursor()` | a plain cursor on the shared connection |
+
+`ag.snowflake()` returns the same session from anywhere inside a running step, for
+example in a helper module the step imports.
+
+**Connecting.** The connection opens the first time a step needs it and stays open for
+the rest of the kernel's life, so later runs don't sign in again. It uses the
+`connections.toml` file that the Snowflake connector and CLI already read
+(`~/.snowflake/connections.toml`), so no credentials go in your code or the graph file:
+
+```toml
+[analytics]
+account = "myorg-myaccount"
+user = "me@example.com"
+authenticator = "externalbrowser"   # SSO in the browser, once per kernel
+warehouse = "ANALYTICS_WH"
+role = "ANALYST"
+```
+
+```python
+canvas = ag.canvas("drivers.graph.json", snowflake="analytics")   # a named connection
+canvas.graph.configure_snowflake("analytics", warehouse="BIG_WH")  # or change it later
+```
+
+Without a name, the default connection is used (`[default]`, `default_connection_name`
+in `config.toml`, or the `SNOWFLAKE_DEFAULT_CONNECTION_NAME` environment variable). The
+choice and any overrides (warehouse, role, database, schema, authenticator) are saved in
+the `.graph.json` file. Passwords, keys and tokens are refused there.
+
+If the session expires (say the kernel sat idle overnight), the next statement signs in
+again and is retried once. The connection also asks Snowflake to keep the session alive.
+`canvas.graph.snowflake.close()` closes it, and the next step opens a new one.
+
+**Running side by side.** Steps that don't depend on each other run at the same time,
+each on its own cursor over the shared connection, so independent driver tables are built
+in parallel. They also share one *session*, which means:
+
+* Use fully qualified names (`db.schema.table`). `sf.execute("USE SCHEMA ...")` and
+  `ALTER SESSION` are refused, because they would change things under every other step;
+  set warehouse, role, database and schema in the connection settings instead.
+* Temporary tables are visible to every step, but vanish if the session reconnects.
+  Prefer normal or `kind="transient"` tables for driver tables.
+* Snowflake [recommends caution](https://docs.snowflake.com/en/developer-guide/driver-connections)
+  with concurrent statements in one session, mainly about the session state above and
+  multi-statement transactions. `CREATE TABLE ... AS` commits on its own, so the
+  driver-table pattern is fine. Set the **Parallel** menu to *off* if you run explicit
+  transactions.
+* Interrupting the kernel asks Snowflake to cancel the queries that are still running.
+
+**When the data in Snowflake changes.** A step is skipped when its code, values and inputs
+haven't changed, and the graph can't see new rows arrive in Snowflake. Press **Re-run
+all** (or `canvas.graph.run(force=True)`) to rebuild the driver tables from fresh data.
+
+`examples/snowflake/` has a full pipeline: a driver table of recent orders, customer and
+product driver tables built on it, a final query that joins them, and a chart.
+
+```bash
+pip install "analysis-graph[snowflake]"
+```
+
 ## Without the canvas
 
 The graph is a plain Python object, which is handy for scripts, tests and CI:
@@ -197,6 +296,8 @@ jupyter lab examples/demo.ipynb
 src/analysis_graph/
   spec.py        reads a file's inputs/outputs with `ast` (no code is run)
   graph.py       nodes, edges, cycle checks, cached parallel execution, save/load
+  snowflake_session.py
+                 the shared Snowflake connection that steps get as `sf`
   results.py     writes each node's outputs to <name>.results/ and reads them back
   links.py       Jupyter file-browser links and "show in Finder/Explorer" for files
   preview.py     small previews of results (text, HTML tables, PNG figures)

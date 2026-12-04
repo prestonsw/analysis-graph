@@ -20,6 +20,7 @@ classifiers = [
 [project.optional-dependencies]
 dev = ["pytest", "jupyterlab", "ipykernel", "nbclient", "playwright"]
 examples = ["matplotlib"]
+snowflake = ["snowflake-connector-python[pandas]>=3.0"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/analysis_graph"]
