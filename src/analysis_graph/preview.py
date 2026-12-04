@@ -10,7 +10,7 @@ MAX_TEXT = 600
 MAX_HTML = 20_000
 
 
-def preview(value: Any) -> dict:
+def preview(value: Any, dpi: int = 80) -> dict:
     """Return ``{"kind": "png"|"html"|"text", "data": str, "type": str}``."""
     type_name = type(value).__name__
     try:
@@ -21,7 +21,7 @@ def preview(value: Any) -> dict:
     except Exception:
         pass
     try:
-        png = _png(value)
+        png = _png(value, dpi)
         if png:
             return {"kind": "png", "data": png, "type": type_name}
         html_repr = _html(value)
@@ -35,14 +35,14 @@ def preview(value: Any) -> dict:
     return {"kind": "text", "data": text, "type": type_name}
 
 
-def _png(value: Any) -> str | None:
+def _png(value: Any, dpi: int = 80) -> str | None:
     fig = None
     mod = type(value).__module__ or ""
     if mod.startswith("matplotlib"):
         fig = getattr(value, "figure", None) if not hasattr(value, "savefig") else value
     if fig is not None and hasattr(fig, "savefig"):
         buf = io.BytesIO()
-        fig.savefig(buf, format="png", dpi=80, bbox_inches="tight")
+        fig.savefig(buf, format="png", dpi=dpi, bbox_inches="tight")
         return base64.b64encode(buf.getvalue()).decode()
     repr_png = getattr(value, "_repr_png_", None)
     if callable(repr_png) and not isinstance(value, type):

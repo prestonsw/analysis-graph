@@ -1,39 +1,90 @@
+import base64
+
 import pytest
 
-from analysis_graph import canvas
+from analysis_graph import canvas, links
 
 
 def send(w, **msg):
     w._on_frontend_msg(w, msg, [])
 
 
-def test_saved_plot_gets_a_link_and_can_be_opened(tmp_path, monkeypatch):
-    pytest.importorskip("matplotlib")
-    from analysis_graph import links
+FIG = ("def run():\n    import matplotlib\n    matplotlib.use('Agg')\n"
+       "    import matplotlib.pyplot as plt\n    fig, ax = plt.subplots()\n"
+       "    ax.plot([1, 2])\n    plt.close(fig)\n    return {'figure': fig, 'n': 2}\n")
 
-    (tmp_path / "fig.py").write_text(
-        "def run():\n    import matplotlib\n    matplotlib.use('Agg')\n"
-        "    import matplotlib.pyplot as plt\n    fig, ax = plt.subplots()\n"
-        "    ax.plot([1, 2])\n    plt.close(fig)\n    return {'figure': fig}\n")
+
+@pytest.fixture
+def figws(tmp_path, monkeypatch):
+    pytest.importorskip("matplotlib")
+    (tmp_path / "fig.py").write_text(FIG)
     monkeypatch.setattr(links, "jupyter_servers",
-                        lambda: [{"root": tmp_path, "base_url": "/user/p/", "port": 8888}])
-    opened = []
-    monkeypatch.setattr(links, "open_with_default_app", opened.append)
-    w = canvas(tmp_path / "x.graph.json")
+                        lambda: [{"root": tmp_path.parent, "base_url": "/user/p/", "port": 8888}])
+    revealed = []
+    monkeypatch.setattr(links, "reveal_in_file_manager", revealed.append)
+    return tmp_path, revealed
+
+
+def capture(w):
+    sent = []
+    w.send = sent.append
+    return sent
+
+
+def test_saved_outputs_are_listed_with_their_files(figws):
+    ws, _ = figws
+    w = canvas(ws / "x.graph.json")
+    assert w.jupyter_roots == [{"base_url": "/user/p/", "port": 8888, "prefix": ws.name}]
+    assert w.workspace_path == str(ws)
     send(w, type="add_file", file="fig.py", x=0, y=0)
     send(w, type="run")
-    link = w.status["fig"]["links"]["figure"]
-    assert link["path"] == str(tmp_path / "x.results" / "fig" / "figure.png")
-    assert link["servers"] == [{"base_url": "/user/p/", "port": 8888, "rel": "x.results/fig/figure.png"}]
-    assert link["version"] == w.graph["fig"].cache_key
+    files = w.status["fig"]["files"]
+    assert files["figure"] == {"file": "x.results/fig/figure.png", "image": True,
+                               "version": w.graph["fig"].cache_key}
+    assert files["n"]["file"] == "x.results/fig/n.json" and files["n"]["image"] is False
 
-    send(w, type="open_output", id="fig", port="figure")
-    assert opened == [tmp_path / "x.results" / "fig" / "figure.png"]
 
-    # not saved to disk: no link, and opening falls back to a temporary PNG
-    w2 = canvas(tmp_path / "y.graph.json", save_results=False)
-    send(w2, type="add_file", file="fig.py", x=0, y=0)
-    send(w2, type="run")
-    assert w2.status["fig"]["links"] == {}
-    send(w2, type="open_output", id="fig", port="figure")
-    assert opened[-1].suffix == ".png" and opened[-1].exists()
+def test_image_message_sends_the_saved_png(figws):
+    ws, _ = figws
+    w = canvas(ws / "x.graph.json")
+    send(w, type="add_file", file="fig.py", x=0, y=0)
+    send(w, type="run")
+    sent = capture(w)
+    send(w, type="image", id="fig", port="figure")
+    msg = sent[-1]
+    assert msg["type"] == "image" and msg["file"] == "x.results/fig/figure.png"
+    assert base64.b64decode(msg["data"]) == (ws / "x.results" / "fig" / "figure.png").read_bytes()
+
+
+def test_image_from_memory_when_not_saved(figws):
+    ws, _ = figws
+    w = canvas(ws / "y.graph.json", save_results=False)
+    send(w, type="add_file", file="fig.py", x=0, y=0)
+    send(w, type="run")
+    assert w.status["fig"]["files"] == {}
+    sent = capture(w)
+    send(w, type="image", id="fig", port="figure")
+    assert sent[-1]["file"] is None
+    assert base64.b64decode(sent[-1]["data"]).startswith(b"\x89PNG")
+
+
+def test_reveal_targets(figws):
+    ws, revealed = figws
+    w = canvas(ws / "x.graph.json")
+    send(w, type="add_file", file="fig.py", x=0, y=0)
+    send(w, type="run")
+    send(w, type="reveal", id="fig", port="figure")
+    send(w, type="reveal", id="fig")
+    send(w, type="reveal", file="fig.py")
+    assert revealed == [ws / "x.results" / "fig" / "figure.png", ws / "fig.py", ws / "fig.py"]
+    send(w, type="reveal", file="../etc/passwd")
+    assert w.notice["level"] == "error" and len(revealed) == 3
+
+
+def test_display_path_and_roots(tmp_path):
+    assert links.display_path(tmp_path / "a" / "b.png", tmp_path) == "a/b.png"
+    other = tmp_path.parent / "elsewhere.png"
+    assert links.display_path(other, tmp_path) == other.resolve().as_posix()
+    roots = links.jupyter_roots(tmp_path, [{"root": tmp_path, "base_url": "/", "port": 1},
+                                           {"root": tmp_path / "sub", "base_url": "/", "port": 2}])
+    assert roots == [{"base_url": "/", "port": 1, "prefix": ""}]

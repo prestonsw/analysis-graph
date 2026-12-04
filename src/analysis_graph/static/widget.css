@@ -265,8 +265,6 @@ body.vscode-high-contrast .ag-root {
 .ag-results { border-top: 1px solid var(--ag-border); padding: 4px 8px 8px; cursor: default; user-select: text; }
 .ag-results summary { font-size: 11px; color: var(--ag-muted); cursor: pointer; padding: 2px 0; }
 .ag-preview { margin-top: 4px; }
-.ag-preview-link { display: block; cursor: zoom-in; border-radius: 4px; }
-.ag-preview-link:hover .ag-preview-img, .ag-preview-link:focus-visible .ag-preview-img { outline: 2px solid var(--ag-accent); outline-offset: 1px; }
 .ag-preview-label { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px; font-weight: 600; }
 .ag-type { font-weight: 400; color: var(--ag-muted); }
 .ag-preview-text {
@@ -342,3 +340,27 @@ body[data-jp-theme-light="false"] .ag-code-text .m, body[data-jp-theme-light="fa
 body.vscode-dark .ag-code-text .m, body.vscode-dark .ag-code-text .mi, body.vscode-dark .ag-code-text .mf { color: #f78c6c; }
 body[data-jp-theme-light="false"] .ag-code-text .nc, body[data-jp-theme-light="false"] .ag-code-text .nd,
 body.vscode-dark .ag-code-text .nc, body.vscode-dark .ag-code-text .nd { color: #ffcb6b; }
+
+/* ------------------------------------------------------------ images and file menu */
+.ag-root { position: relative; }
+.ag-preview-img.ag-clickable { cursor: zoom-in; }
+.ag-preview-img.ag-clickable:hover { outline: 2px solid var(--ag-accent); outline-offset: 1px; }
+.ag-image-view { padding: 12px; display: flex; justify-content: center; }
+.ag-image-view img { max-width: 100%; height: auto; background: #fff; border-radius: 4px; box-shadow: var(--ag-shadow); }
+
+.ag-menu {
+  position: absolute;
+  z-index: 40;
+  display: none;
+  min-width: 210px;
+  padding: 4px;
+  background: var(--ag-panel);
+  border: 1px solid var(--ag-border);
+  border-radius: 6px;
+  box-shadow: 0 6px 24px rgba(20, 40, 60, 0.18);
+  font-size: 12px;
+}
+.ag-menu.ag-show { display: block; }
+.ag-menu-file { padding: 4px 8px 6px; color: var(--ag-muted); font: 11px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; border-bottom: 1px solid var(--ag-border); margin-bottom: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 320px; }
+.ag-root .ag-menu-item { display: block; width: 100%; text-align: left; padding: 5px 8px; border: none; background: none; color: var(--ag-ink); border-radius: 4px; cursor: pointer; font: inherit; }
+.ag-root .ag-menu-item:hover, .ag-root .ag-menu-item:focus-visible { background: var(--ag-accent-soft); color: var(--ag-accent); outline: none; }

@@ -48,6 +48,12 @@ The sidebar lists the `.py` files in the folder that holds the graph file.
 * **Read the code:** click a node card (or its `</>` button), or click a file in the
   sidebar, to open its source in a read-only panel with line numbers and syntax
   highlighting. **Copy** copies it, ↻ re-reads it from disk, and × or Esc closes it.
+* **View a plot:** click a plot on a card to see it full size in the same panel. It
+  updates when the step re-runs.
+* **Find a file:** right-click a card, a sidebar file, or a saved output for
+  **Show in Jupyter file browser** (opens a browser tab with the file selected),
+  **Show in Finder / File Explorer** (when the kernel runs on your computer, as it does in
+  VS Code), **Open image in new browser tab**, or **Copy path**.
 * **Move around:** drag the paper to pan, Ctrl/⌘ + scroll (or the − / + buttons) to zoom,
   **Fit** to frame everything. Double-click a node title to rename it.
 
@@ -79,9 +85,6 @@ my_analysis.results/
     figure.png          open it directly ...
     figure.pkl          ... the figure object itself, used to reload it
 ```
-
-Click a plot on a card to open its saved PNG. In JupyterLab and Jupyter Notebook it opens
-in a new browser tab. In VS Code it opens in your computer's default image viewer.
 
 Each output gets a format that suits it: `.json` for plain data, `.txt` for long text,
 `.npy` for NumPy arrays, `.parquet` for pandas tables (pickle if `pyarrow` isn't
@@ -162,7 +165,7 @@ src/analysis_graph/
   spec.py        reads a file's inputs/outputs with `ast` (no code is run)
   graph.py       nodes, edges, cycle checks, cached topological execution, save/load
   results.py     writes each node's outputs to <name>.results/ and reads them back
-  links.py       finds the Jupyter server's /files/ URL for a saved image (click to open)
+  links.py       Jupyter file-browser links and "show in Finder/Explorer" for files
   preview.py     small previews of results (text, HTML tables, PNG figures)
   widget.py      the anywidget: syncs the graph to the canvas and handles its actions
   static/        the canvas itself: plain ES module + CSS, no build step

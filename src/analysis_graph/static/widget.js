@@ -157,6 +157,7 @@ function render({ model, el }) {
           e.dataTransfer.effectAllowed = "copy";
         });
         item.addEventListener("click", () => openCode({ file: f }));
+        item.addEventListener("contextmenu", (e) => showMenu(e, { file: f }));
         item.addEventListener("dblclick", () => {
           const r = viewport.getBoundingClientRect();
           const p = toWorld(r.left + r.width / 3, r.top + r.height / 3);
@@ -175,56 +176,17 @@ function render({ model, el }) {
     return set;
   }
 
-  function previewEl(p, nodeId, port, link) {
+  function previewEl(p, nodeId, port) {
     if (!p) return null;
-    if (p.kind === "png") return imagePreview(p, nodeId, port, link);
+    if (p.kind === "png") return imagePreview(p, nodeId, port);
     if (p.kind === "html") { const d = h("div", { class: "ag-preview-html" }); d.innerHTML = p.data; return d; }
     return h("pre", { class: "ag-preview-text" }, p.data);
   }
 
-  // Clicking a plot opens the image file itself. In JupyterLab / Notebook that is the saved
-  // PNG served at <base>/files/..., in a new tab. Elsewhere (VS Code has no Jupyter page)
-  // the kernel opens the file in the computer's image viewer.
-  function imagePreview(p, nodeId, port, link) {
-    const img = h("img", { class: "ag-preview-img", src: `data:image/png;base64,${p.data}` });
-    const url = link && jupyterFileUrl(link);
-    if (url) {
-      return h("a", { class: "ag-preview-link", href: url, target: "_blank", rel: "noopener", title: `Open ${link.path}` }, img);
-    }
-    const title = link ? `Open ${link.path}` : "Open this image";
-    return h("a", { class: "ag-preview-link", href: "#", title, onclick: (e) => {
-      e.preventDefault();
-      if (!link && !inVSCode()) {
-        // not saved to disk: show the in-memory image in a new tab
-        const bytes = Uint8Array.from(atob(p.data), (c) => c.charCodeAt(0));
-        const w = window.open(URL.createObjectURL(new Blob([bytes], { type: "image/png" })), "_blank");
-        if (w) return;
-      }
-      model.send({ type: "open_output", id: nodeId, port });
-    } }, img);
-  }
-
-  function inVSCode() {
-    return location.protocol.startsWith("vscode") || typeof globalThis.acquireVsCodeApi === "function";
-  }
-
-  function jupyterPage() {
-    try {
-      const cfg = document.getElementById("jupyter-config-data");
-      return cfg ? JSON.parse(cfg.textContent) : null;
-    } catch { return null; }
-  }
-
-  function jupyterFileUrl(link) {
-    if (inVSCode()) return null;
-    const page = jupyterPage();
-    if (!page || !link.servers?.length) return null;
-    const base = page.baseUrl || "/";
-    const port = Number(location.port || (location.protocol === "https:" ? 443 : 80));
-    const server = link.servers.find((s) => s.base_url === base && s.port === port)
-      || link.servers.find((s) => s.base_url === base) || link.servers[0];
-    const rel = server.rel.split("/").map(encodeURIComponent).join("/");
-    return `${location.origin}${base.replace(/\/?$/, "/")}files/${rel}?v=${encodeURIComponent(link.version || "")}`;
+  // A plot opens in the side panel, like a .py file does.
+  function imagePreview(p, nodeId, port) {
+    return h("img", { class: "ag-preview-img ag-clickable", src: `data:image/png;base64,${p.data}`, title: "Click to view. Right-click to find the file.",
+      onclick: (e) => { e.stopPropagation(); openCode({ id: nodeId, port }); } });
   }
 
   function buildNode(n, st, connected) {
@@ -278,7 +240,10 @@ function render({ model, el }) {
       const det = h("details", { class: "ag-results", open },
         h("summary", {}, state === "done" ? `Outputs${st.duration != null ? ` · ${fmtDur(st.duration)}` : ""}` : "Printed output"));
       for (const k of keys) {
-        det.append(h("div", { class: "ag-preview" }, h("div", { class: "ag-preview-label" }, `${k} `, h("span", { class: "ag-type" }, previews[k].type)), previewEl(previews[k], n.id, k, st.links?.[k])));
+        const saved = st.files?.[k];
+        det.append(h("div", { class: "ag-preview", title: saved ? `Saved to ${saved.file}. Right-click to find it.` : null,
+          oncontextmenu: (e) => { e.stopPropagation(); if (saved) showMenu(e, { id: n.id, port: k }); } },
+          h("div", { class: "ag-preview-label" }, `${k} `, h("span", { class: "ag-type" }, previews[k].type)), previewEl(previews[k], n.id, k)));
       }
       if (st?.stdout) det.append(h("div", { class: "ag-preview" }, h("div", { class: "ag-preview-label" }, "printed"), h("pre", { class: "ag-preview-text ag-stdout" }, st.stdout)));
       det.addEventListener("toggle", () => outputsOpen.set(n.id, det.open));
@@ -287,6 +252,7 @@ function render({ model, el }) {
     }
 
     card.addEventListener("pointerdown", (e) => startNodeDrag(e, n.id));
+    card.addEventListener("contextmenu", (e) => showMenu(e, { id: n.id }));
     if (viewing?.id === n.id) card.classList.add("ag-viewing");
     return card;
   }
@@ -522,18 +488,24 @@ function render({ model, el }) {
 
   // ------------------------------------------------------------ code viewer
   let lastCode = "";
-  function requestSource(target) { model.send({ type: "source", ...target }); }
+  let viewingVersion = null;
+  function requestSource(target) {
+    if (target.port) model.send({ type: "image", id: target.id, port: target.port });
+    else model.send({ type: "source", ...target });
+  }
 
   function markViewing() {
     for (const [id, entry] of nodeEls) entry.el.classList.toggle("ag-viewing", viewing?.id === id);
   }
 
   function openCode(target) {
-    if (viewing && viewing.id === target.id && viewing.file === target.file && codePanel.classList.contains("ag-open")) return;
+    if (viewing && viewing.id === target.id && viewing.file === target.file && viewing.port === target.port && codePanel.classList.contains("ag-open")) return;
     viewing = target;
+    viewingVersion = null;
+    copyBtn.style.display = target.port ? "none" : "";
     codePanel.classList.add("ag-open");
     codePanel.setAttribute("aria-hidden", "false");
-    codeTitle.textContent = target.id ? (model.get("nodes").find((n) => n.id === target.id)?.label || target.id) : target.file.split("/").pop();
+    codeTitle.textContent = target.id ? (model.get("nodes").find((n) => n.id === target.id)?.label || target.id) + (target.port ? ` · ${target.port}` : "") : target.file.split("/").pop();
     codeFile.textContent = "Loading…";
     markViewing();
     requestSource(target);
@@ -562,7 +534,7 @@ function render({ model, el }) {
   }
 
   function showSource(msg) {
-    if (!viewing || (viewing.id ? viewing.id !== msg.id : viewing.file !== msg.file)) return;
+    if (!viewing || viewing.port || (viewing.id ? viewing.id !== msg.id : viewing.file !== msg.file)) return;
     lastCode = msg.code;
     const lines = msg.html || msg.code.replace(/\n$/, "").split("\n");
     codeTitle.textContent = msg.label || msg.file.split("/").pop();
@@ -577,6 +549,23 @@ function render({ model, el }) {
     codeBody.scrollTop = scroll;
   }
 
+  function showImage(msg) {
+    if (!viewing || viewing.id !== msg.id || viewing.port !== msg.port) return;
+    viewingVersion = msg.version;
+    codeTitle.textContent = `${msg.label} · ${msg.port}`;
+    codeFile.textContent = msg.file || "Not saved to disk (shown from memory)";
+    codeFile.title = msg.path || "";
+    codeBody.replaceChildren(h("div", { class: "ag-image-view" },
+      h("img", { src: `data:image/png;base64,${msg.data}`, alt: `${msg.label} ${msg.port}`, oncontextmenu: (e) => { if (msg.file) showMenu(e, { id: msg.id, port: msg.port }); } })));
+  }
+
+  // Keep a plot in the panel current when its node re-runs.
+  function refreshViewedImage() {
+    if (!viewing?.port || !codePanel.classList.contains("ag-open")) return;
+    const st = model.get("status")[viewing.id];
+    if (st?.state === "done" && st.files?.[viewing.port]?.version !== viewingVersion) requestSource(viewing);
+  }
+
   async function copyCode() {
     try { await navigator.clipboard.writeText(lastCode); flash("Code copied"); }
     catch { flash("Copy failed: select the code and copy it instead", "error"); }
@@ -585,14 +574,118 @@ function render({ model, el }) {
   // Esc closes the panel. Notebooks move focus to the cell around the widget, so listen on the
   // document and accept keys aimed at this widget or at the cell that holds it.
   const onEsc = (e) => {
-    if (e.key !== "Escape" || !viewing || e.target.closest?.("input, textarea")) return;
+    if (e.key !== "Escape" || !viewing || e.target.closest?.("input, textarea") || menu.classList.contains("ag-show")) return;
     if (!(root.contains(e.target) || e.target.contains?.(root))) return;
     e.stopPropagation(); e.preventDefault();
     closeCode();
   };
   document.addEventListener("keydown", onEsc, true);
 
-  const onCustom = (msg) => { if (msg?.type === "source") showSource(msg); };
+  const onCustom = (msg) => {
+    if (msg?.type === "source") showSource(msg);
+    else if (msg?.type === "image") showImage(msg);
+  };
+  codeFile.addEventListener("contextmenu", (e) => { if (viewing && (!viewing.port || model.get("status")[viewing.id]?.files?.[viewing.port])) showMenu(e, viewing); });
+
+  // ------------------------------------------------------------ right-click menu
+  // Find a file on disk: in the Jupyter file browser, in the computer's file manager, or copy its path.
+  const menu = h("div", { class: "ag-menu", role: "menu" });
+  root.append(menu);
+
+  function targetFile(target) {
+    if (target.port) {
+      const f = model.get("status")[target.id]?.files?.[target.port];
+      return f ? { file: f.file, image: f.image, version: f.version } : null;
+    }
+    if (target.id) {
+      const n = model.get("nodes").find((m) => m.id === target.id);
+      return n ? { file: n.file, image: false } : null;
+    }
+    return { file: target.file, image: false };
+  }
+
+  function showMenu(e, target) {
+    const tf = targetFile(target);
+    if (!tf) return;
+    e.preventDefault(); e.stopPropagation();
+    const items = [];
+    const tree = jupyterTreeUrl(tf.file);
+    if (tree) items.push(["Show in Jupyter file browser", () => window.open(tree, "_blank", "noopener")]);
+    items.push([`Show in ${model.get("file_manager") || "file manager"}`, () => model.send({ type: "reveal", ...target })]);
+    if (tf.image) {
+      const url = jupyterFilesUrl(tf.file, tf.version);
+      if (url) items.push(["Open image in new browser tab", () => window.open(url, "_blank", "noopener")]);
+    }
+    items.push(["Copy path", () => copyText(absolutePath(tf.file), "Path copied")]);
+    menu.replaceChildren(h("div", { class: "ag-menu-file", title: tf.file }, tf.file.split("/").pop()),
+      ...items.map(([label, fn]) => h("button", { class: "ag-menu-item", role: "menuitem",
+        onclick: (ev) => { ev.stopPropagation(); hideMenu(); fn(); } }, label)));
+    menu.classList.add("ag-show");
+    const rr = root.getBoundingClientRect();
+    const x = Math.min(e.clientX - rr.left, rr.width - menu.offsetWidth - 4);
+    const y = Math.min(e.clientY - rr.top, rr.height - menu.offsetHeight - 4);
+    menu.style.left = `${Math.max(4, x)}px`;
+    menu.style.top = `${Math.max(4, y)}px`;
+    menu.querySelector(".ag-menu-item")?.focus({ preventScroll: true });
+  }
+
+  function hideMenu() { menu.classList.remove("ag-show"); }
+  const onDocDown = (e) => { if (!menu.contains(e.target)) hideMenu(); };
+  const onMenuKey = (e) => { if (e.key === "Escape" && menu.classList.contains("ag-show")) { e.stopPropagation(); hideMenu(); } };
+  document.addEventListener("pointerdown", onDocDown, true);
+  document.addEventListener("keydown", onMenuKey, true);
+  viewport.addEventListener("wheel", hideMenu, { passive: true });
+
+  async function copyText(text, done) {
+    try { await navigator.clipboard.writeText(text); flash(done); }
+    catch { flash(`Copy failed. The path is ${text}`, "error"); }
+  }
+
+  function absolutePath(file) {
+    if (/^([A-Za-z]:)?[\\/]/.test(file)) return file;
+    const ws = model.get("workspace_path") || "";
+    const sep = ws.includes("\\") ? "\\" : "/";
+    return ws ? ws.replace(/[\\/]$/, "") + sep + file.split("/").join(sep) : file;
+  }
+
+  // ------------------------------------------------------------ Jupyter links
+  function inVSCode() {
+    return location.protocol.startsWith("vscode") || typeof globalThis.acquireVsCodeApi === "function";
+  }
+
+  function jupyterServer() {
+    if (inVSCode()) return null;
+    let page = null;
+    try { const cfg = document.getElementById("jupyter-config-data"); page = cfg ? JSON.parse(cfg.textContent) : null; } catch { page = null; }
+    const roots = model.get("jupyter_roots") || [];
+    if (!page || !roots.length) return null;
+    const norm = (b) => (b || "/").replace(/\/?$/, "/");
+    const base = norm(page.baseUrl);
+    const port = Number(location.port || (location.protocol === "https:" ? 443 : 80));
+    const r = roots.find((x) => norm(x.base_url) === base && x.port === port) || roots.find((x) => norm(x.base_url) === base) || roots[0];
+    return { base, prefix: r.prefix, notebook: /notebook/i.test(page.appName || "") };
+  }
+
+  // file (relative to the workspace) -> path relative to the Jupyter server root
+  function serverPath(file) {
+    if (/^([A-Za-z]:)?[\\/]/.test(file)) return null; // outside the workspace
+    const j = jupyterServer();
+    return j ? { j, path: (j.prefix ? `${j.prefix}/` : "") + file } : null;
+  }
+  const encPath = (p) => p.split("/").map(encodeURIComponent).join("/");
+
+  function jupyterTreeUrl(file) {
+    const sp = serverPath(file);
+    if (!sp) return null;
+    if (sp.j.notebook) return `${location.origin}${sp.j.base}tree/${encPath(sp.path.split("/").slice(0, -1).join("/"))}`;
+    // A separate workspace, so the new tab doesn't disturb the layout of this one.
+    return `${location.origin}${sp.j.base}lab/workspaces/analysis-graph-files/tree/${encPath(sp.path)}?reset`;
+  }
+
+  function jupyterFilesUrl(file, version) {
+    const sp = serverPath(file);
+    return sp ? `${location.origin}${sp.j.base}files/${encPath(sp.path)}?v=${encodeURIComponent(version || "")}` : null;
+  }
   model.on("msg:custom", onCustom);
 
   // ------------------------------------------------------------ notices
@@ -614,7 +707,7 @@ function render({ model, el }) {
       if (viewing?.id && !model.get("nodes").some((n) => n.id === viewing.id)) closeCode(); // node removed
     },
     "change:edges": () => renderNodes(),
-    "change:status": () => renderNodes(),
+    "change:status": () => { renderNodes(); refreshViewedImage(); },
     "change:files": () => renderFiles(),
     "change:height": sizeRoot,
     "change:graph_path": showPath,
@@ -632,6 +725,8 @@ function render({ model, el }) {
     for (const [ev, fn] of Object.entries(handlers)) model.off(ev, fn);
     model.off("msg:custom", onCustom);
     document.removeEventListener("keydown", onEsc, true);
+    document.removeEventListener("pointerdown", onDocDown, true);
+    document.removeEventListener("keydown", onMenuKey, true);
     window.removeEventListener("pointermove", onMove);
     window.removeEventListener("pointerup", onUp);
     ro.disconnect();

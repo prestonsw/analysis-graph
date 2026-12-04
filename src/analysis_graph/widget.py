@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import traceback
 from pathlib import Path
 from typing import Any
@@ -27,13 +28,22 @@ class GraphWidget(anywidget.AnyWidget):
     graph_path = traitlets.Unicode("").tag(sync=True)
     height = traitlets.Int(620).tag(sync=True)
     notice = traitlets.Dict({}).tag(sync=True)
+    #: Jupyter servers that can show the workspace in their file browser (see links.py)
+    jupyter_roots = traitlets.List([]).tag(sync=True)
+    file_manager = traitlets.Unicode("").tag(sync=True)
+    workspace_path = traitlets.Unicode("").tag(sync=True)
 
     def __init__(self, graph: Graph | None = None, autosave: bool = True, height: int = 620, **kwargs):
         super().__init__(height=height, **kwargs)
         self.graph = graph or Graph(".")
         self.autosave = autosave
         self._notice_seq = 0
-        self._servers: list[dict] | None = None
+        try:
+            self.jupyter_roots = links.jupyter_roots(self.graph.workspace, links.jupyter_servers())
+        except Exception:
+            self.jupyter_roots = []
+        self.file_manager = links.file_manager_name()
+        self.workspace_path = str(self.graph.workspace)
         self.graph.on_change(self._on_graph_change)
         self.on_msg(self._on_frontend_msg)
         self._push_structure()
@@ -79,21 +89,18 @@ class GraphWidget(anywidget.AnyWidget):
             "stdout": n.stdout[-4000:],
             "duration": n.duration,
             "previews": {k: preview(v) for k, v in n.outputs.items()} if n.state == "done" else {},
-            "links": self._image_links(node_id),
+            "files": self._output_files(node_id),
         }
 
-    def _image_links(self, node_id: str) -> dict:
-        """For outputs saved as images: where a click on the preview should go."""
+    def _output_files(self, node_id: str) -> dict:
+        """Where each output of a finished node was saved: ``{port: {file, image, version}}``."""
         n = self.graph.nodes[node_id]
         out = {}
         for port in (n.outputs if n.state == "done" else {}):
-            path = self.graph.saved_image(node_id, port)
-            if path is None:
-                continue
-            if self._servers is None:
-                self._servers = links.jupyter_servers()
-            out[port] = {"path": str(path), "version": n.cache_key,
-                         "servers": links.server_paths(path, self._servers)}
+            path = self.graph.saved_file(node_id, port)
+            if path is not None:
+                out[port] = {"file": links.display_path(path, self.graph.workspace),
+                             "image": path.suffix.lower() == ".png", "version": n.cache_key}
         return out
 
     def _push_status(self, node_id: str | None = None) -> None:
@@ -167,19 +174,42 @@ class GraphWidget(anywidget.AnyWidget):
     def _msg_remove(self, msg):
         self.graph.remove(msg["id"])
 
-    def _msg_open_output(self, msg):
-        """Open an output's image in the computer's default viewer (used where the canvas
-        can't link to the file itself, e.g. in VS Code)."""
+    def _msg_image(self, msg):
+        """Send an output's image to the canvas's side panel: the saved PNG when there is one,
+        otherwise a fresh render of the in-memory figure."""
         node_id, port = msg["id"], msg["port"]
-        path = self.graph.saved_image(node_id, port)
-        if path is None:
-            p = preview(self.graph.output(f"{node_id}.{port}"))
+        node = self.graph.nodes[node_id]
+        path = self.graph.saved_file(node_id, port)
+        if path is not None and path.suffix.lower() == ".png":
+            data = base64.b64encode(path.read_bytes()).decode()
+            file = links.display_path(path, self.graph.workspace)
+        else:
+            p = preview(self.graph.output(f"{node_id}.{port}"), dpi=110)
             if p["kind"] != "png":
                 raise GraphError(f"{node_id}.{port} is not an image")
-            import base64
+            data, file = p["data"], None
+        self.send({"type": "image", "id": node_id, "port": port, "label": node.label or node.id,
+                   "file": file, "path": str(path) if path else None, "data": data,
+                   "version": node.cache_key})
 
-            path = links.temp_png(base64.b64decode(p["data"]), f"{node_id}.{port}")
-        links.open_with_default_app(path)
+    def _msg_reveal(self, msg):
+        """Show a node's file, a saved output, or a workspace file in the computer's file manager."""
+        path = self._target_path(msg)
+        links.reveal_in_file_manager(path)
+        self._notify(f"Showing {path.name} in {links.file_manager_name()}")
+
+    def _target_path(self, msg) -> Path:
+        node_id, port, file = msg.get("id"), msg.get("port"), msg.get("file")
+        if node_id and port:
+            path = self.graph.saved_file(node_id, port)
+            if path is None:
+                raise GraphError(f"{node_id}.{port} is not saved to disk")
+            return path
+        if node_id:
+            return self.graph.resolve(self.graph.nodes[node_id].file)
+        if file and file in self.graph.python_files():
+            return self.graph.resolve(file)
+        raise GraphError(f"Unknown file: {file}")
 
     def _msg_connect(self, msg):
         self.graph.add_edge(msg["source"], msg["source_port"], msg["target"], msg["target_port"])
