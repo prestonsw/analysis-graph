@@ -61,3 +61,42 @@ def test_source_message_sends_code_to_viewer(tmp_path):
 
     send(w, type="source", file="../outside.py")
     assert w.notice["level"] == "error" and sent[-1]["file"] == "a.py"
+
+
+def test_save_source_writes_file_and_refreshes_nodes(tmp_path):
+    (tmp_path / "a.py").write_text("def run(n=2):\n    return {'v': n * 10}\n")
+    (tmp_path / "b.py").write_text("def run(v):\n    return v + 1\n")
+    w = GraphWidget(Graph(tmp_path))
+    sent = []
+    w.send = lambda content, buffers=None: sent.append(content)
+    send(w, type="add_file", file="a.py", x=0, y=0)
+    send(w, type="add_file", file="b.py", x=300, y=0)
+    send(w, type="connect", source="a", source_port="v", target="b", target_port="v")
+    send(w, type="run")
+    assert w.status["b"]["state"] == "done"
+
+    base = (tmp_path / "a.py").read_text()
+    new = "def run(n=2, k=3):\n    return {'v': n * k, 'w': 0}\n"
+    send(w, type="save_source", id="a", code=new, base=base)
+    assert (tmp_path / "a.py").read_text() == new
+    a = next(n for n in w.nodes if n["id"] == "a")
+    assert [p["name"] for p in a["inputs"]] == ["n", "k"] and a["outputs"] == ["v", "w"]
+    assert w.status["a"]["state"] == "stale" and w.status["b"]["state"] == "stale"
+    assert sent[-1]["type"] == "source" and sent[-1]["code"] == new
+    assert w.notice["text"] == "Saved a.py"
+
+    send(w, type="run")
+    assert w.output("b.result") == 7
+
+
+def test_save_source_refuses_when_file_changed_on_disk(tmp_path):
+    (tmp_path / "a.py").write_text("def run():\n    return 1\n")
+    w = GraphWidget(Graph(tmp_path))
+    w.send = lambda content, buffers=None: None
+    send(w, type="add_file", file="a.py", x=0, y=0)
+    (tmp_path / "a.py").write_text("def run():\n    return 2\n")  # edited elsewhere
+    send(w, type="save_source", id="a", code="def run():\n    return 3\n", base="def run():\n    return 1\n")
+    assert "changed on disk" in w.notice["text"]
+    assert (tmp_path / "a.py").read_text() == "def run():\n    return 2\n"
+    send(w, type="save_source", file="../evil.py", code="x", base=None)
+    assert w.notice["level"] == "error" and not (tmp_path.parent / "evil.py").exists()

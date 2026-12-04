@@ -371,3 +371,24 @@ body.vscode-dark .ag-code-text .nc, body.vscode-dark .ag-code-text .nd { color: 
 .ag-menu-file { padding: 4px 8px 6px; color: var(--ag-muted); font: 11px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; border-bottom: 1px solid var(--ag-border); margin-bottom: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 320px; }
 .ag-root .ag-menu-item { display: block; width: 100%; text-align: left; padding: 5px 8px; border: none; background: none; color: var(--ag-ink); border-radius: 4px; cursor: pointer; font: inherit; }
 .ag-root .ag-menu-item:hover, .ag-root .ag-menu-item:focus-visible { background: var(--ag-accent-soft); color: var(--ag-accent); outline: none; }
+
+/* ------------------------------------------------------------ code editing */
+/* A transparent textarea sits exactly over the highlighted <pre>; both must share font metrics. */
+.ag-edit-grid { min-height: 100%; }
+.ag-edit-stack { position: relative; flex: 1; min-width: 0; }
+.ag-root pre.ag-edit-hl { pointer-events: none; padding-bottom: 40px; }
+.ag-root textarea.ag-edit-input {
+  position: absolute; inset: 0;
+  width: 100%; height: 100%;
+  margin: 0; padding: 0 16px 0 0; border: none; outline: none; resize: none; overflow: hidden;
+  font: inherit; line-height: inherit; letter-spacing: inherit; tab-size: 4; white-space: pre;
+  background: transparent; color: transparent; caret-color: var(--ag-ink);
+  -webkit-text-fill-color: transparent;
+}
+.ag-root textarea.ag-edit-input::selection { background: rgba(31, 122, 140, 0.25); -webkit-text-fill-color: transparent; }
+.ag-code.ag-editing .ag-code-head { box-shadow: inset 0 -2px 0 var(--ag-accent); }
+.ag-code.ag-editing { --ag-code-bg: #ffffff; }
+.ag-code.ag-dirty .ag-code-title::after { content: " ●"; color: var(--ag-run); }
+.ag-btn:disabled { opacity: 0.5; cursor: default; }
+body[data-jp-theme-light="false"] .ag-code.ag-editing,
+body.vscode-dark .ag-code.ag-editing { --ag-code-bg: #10171e; }
