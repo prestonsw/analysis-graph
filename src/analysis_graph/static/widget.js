@@ -54,7 +54,7 @@ function render({ model, el }) {
   // ------------------------------------------------------------ skeleton
   const runAllBtn = h("button", { class: "ag-btn ag-primary", title: "Run every node (unchanged nodes are skipped)", onclick: () => model.send({ type: "run" }) }, "▶ Run all");
   const forceBtn = h("button", { class: "ag-btn", title: "Re-run every node, ignoring cached results", onclick: () => model.send({ type: "run", force: true }) }, "⟳ Re-run all");
-  const refreshBtn = h("button", { class: "ag-btn", title: "Re-read files from disk", onclick: () => model.send({ type: "refresh" }) }, "↻ Reload files");
+  const refreshBtn = h("button", { class: "ag-btn", title: "Re-read files from disk", onclick: () => { model.send({ type: "refresh" }); if (viewing) requestSource(viewing); } }, "↻ Reload files");
   const fitBtn = h("button", { class: "ag-btn", title: "Fit graph to view", onclick: () => fit() }, "⤢ Fit");
   const zoomIn = h("button", { class: "ag-btn ag-icon", title: "Zoom in", onclick: () => zoomAt(1.2) }, "+");
   const zoomOut = h("button", { class: "ag-btn ag-icon", title: "Zoom out", onclick: () => zoomAt(1 / 1.2) }, "−");
@@ -80,7 +80,20 @@ function render({ model, el }) {
   const world = h("div", { class: "ag-world" });
   const empty = h("div", { class: "ag-empty" }, h("div", { class: "ag-empty-title" }, "Drop Python files here"), h("div", {}, "Each file needs a run(...) function. Its parameters become inputs, and what it returns becomes outputs."));
   const viewport = h("div", { class: "ag-viewport", tabindex: "0" }, edgeSvg, world, empty);
-  const body = h("div", { class: "ag-body" }, sidebar, viewport);
+  // Code viewer: a read-only panel that slides over the right side of the canvas.
+  let viewing = null; // { id } for a node, or { file } for a workspace file
+  const codeTitle = h("div", { class: "ag-code-title" });
+  const codeFile = h("div", { class: "ag-code-file" });
+  const codeBody = h("div", { class: "ag-code-body", tabindex: "0" });
+  const copyBtn = h("button", { class: "ag-btn", title: "Copy the code", onclick: () => copyCode() }, "Copy");
+  const codePanel = h("div", { class: "ag-code", "aria-hidden": "true" },
+    h("div", { class: "ag-code-head" },
+      h("div", { class: "ag-code-names" }, codeTitle, codeFile),
+      copyBtn,
+      h("button", { class: "ag-btn", title: "Re-read this file from disk", onclick: () => viewing && requestSource(viewing) }, "↻"),
+      h("button", { class: "ag-btn ag-icon", title: "Close (Esc)", onclick: () => closeCode() }, "×")),
+    codeBody);
+  const body = h("div", { class: "ag-body" }, sidebar, viewport, codePanel);
   const root = h("div", { class: "ag-root" }, toolbar, body);
   el.append(root);
 
@@ -136,13 +149,14 @@ function render({ model, el }) {
     const used = new Set(model.get("nodes").map((n) => n.file));
     fileList.replaceChildren(
       ...model.get("files").filter((f) => f.toLowerCase().includes(q)).map((f) => {
-        const item = h("div", { class: "ag-file" + (used.has(f) ? " ag-used" : ""), draggable: "true", title: `Drag onto the grid (or double-click) to add ${f}` },
+        const item = h("div", { class: "ag-file" + (used.has(f) ? " ag-used" : ""), draggable: "true", title: `Click to read ${f}. Drag onto the grid (or double-click) to add it.` },
           h("span", { class: "ag-file-icon" }, "🐍"), h("span", { class: "ag-file-name" }, f));
         item.addEventListener("dragstart", (e) => {
           e.dataTransfer.setData("application/x-ag-file", f);
           e.dataTransfer.setData("text/plain", f);
           e.dataTransfer.effectAllowed = "copy";
         });
+        item.addEventListener("click", () => openCode({ file: f }));
         item.addEventListener("dblclick", () => {
           const r = viewport.getBoundingClientRect();
           const p = toWorld(r.left + r.width / 3, r.top + r.height / 3);
@@ -174,6 +188,7 @@ function render({ model, el }) {
     const head = h("div", { class: "ag-node-head", title: n.doc || n.file },
       h("span", { class: "ag-dot", title: state }),
       h("span", { class: "ag-title" }, n.label),
+      h("button", { class: "ag-mini ag-code-btn", title: "Read this file's code", onclick: (e) => { e.stopPropagation(); openCode({ id: n.id }); } }, "</>"),
       h("button", { class: "ag-mini", title: "Run this node and everything it depends on", onclick: (e) => { e.stopPropagation(); model.send({ type: "run", id: n.id }); } }, "▶"),
       h("button", { class: "ag-mini", title: "Remove from graph (the file is kept)", onclick: (e) => { e.stopPropagation(); model.send({ type: "remove", id: n.id }); } }, "×"));
     head.addEventListener("dblclick", (e) => {
@@ -227,6 +242,7 @@ function render({ model, el }) {
     }
 
     card.addEventListener("pointerdown", (e) => startNodeDrag(e, n.id));
+    if (viewing?.id === n.id) card.classList.add("ag-viewing");
     return card;
   }
 
@@ -394,6 +410,7 @@ function render({ model, el }) {
     if (d.kind === "node") {
       nodeEls.get(d.id)?.el.classList.remove("ag-dragging");
       if (d.moved) model.send({ type: "move", id: d.id, x: d.x, y: d.y });
+      else if (!e.target.closest?.(".ag-node-head")) openCode({ id: d.id }); // a plain click on a card reads its code
     } else if (d.kind === "wire") {
       for (const el of root.querySelectorAll(".ag-handle.ag-target")) el.classList.remove("ag-target");
       const over = document.elementFromPoint(e.clientX, e.clientY)?.closest?.(".ag-handle");
@@ -458,6 +475,81 @@ function render({ model, el }) {
     }
   });
 
+  // ------------------------------------------------------------ code viewer
+  let lastCode = "";
+  function requestSource(target) { model.send({ type: "source", ...target }); }
+
+  function markViewing() {
+    for (const [id, entry] of nodeEls) entry.el.classList.toggle("ag-viewing", viewing?.id === id);
+  }
+
+  function openCode(target) {
+    if (viewing && viewing.id === target.id && viewing.file === target.file && codePanel.classList.contains("ag-open")) return;
+    viewing = target;
+    codePanel.classList.add("ag-open");
+    codePanel.setAttribute("aria-hidden", "false");
+    codeTitle.textContent = target.id ? (model.get("nodes").find((n) => n.id === target.id)?.label || target.id) : target.file.split("/").pop();
+    codeFile.textContent = "Loading…";
+    markViewing();
+    requestSource(target);
+    if (target.id) revealNode(target.id);
+  }
+
+  // Pan so the node being read is not hidden under the panel.
+  function revealNode(id) {
+    const card = nodeEls.get(id)?.el;
+    if (!card) return;
+    const vr = viewport.getBoundingClientRect();
+    const cr = card.getBoundingClientRect();
+    const visibleRight = vr.right - codePanel.offsetWidth;
+    if (cr.right <= visibleRight - 16 && cr.left >= vr.left + 16) return;
+    const target = vr.left + Math.max(16, (visibleRight - vr.left - cr.width) / 2);
+    view.x += target - cr.left;
+    applyView();
+    drawEdges();
+  }
+
+  function closeCode() {
+    viewing = null;
+    codePanel.classList.remove("ag-open");
+    codePanel.setAttribute("aria-hidden", "true");
+    markViewing();
+  }
+
+  function showSource(msg) {
+    if (!viewing || (viewing.id ? viewing.id !== msg.id : viewing.file !== msg.file)) return;
+    lastCode = msg.code;
+    const lines = msg.html || msg.code.replace(/\n$/, "").split("\n");
+    codeTitle.textContent = msg.label || msg.file.split("/").pop();
+    codeFile.textContent = `${msg.file} · ${lines.length} line${lines.length === 1 ? "" : "s"}`;
+    codeFile.title = msg.path;
+    const gutter = h("div", { class: "ag-code-gutter" }, lines.map((_, i) => h("div", {}, String(i + 1))));
+    const code = h("pre", { class: "ag-code-text" });
+    if (msg.html) code.innerHTML = lines.map((l) => l || " ").join("\n"); // escaped by Pygments in Python
+    else code.textContent = lines.join("\n");
+    const scroll = codeBody.scrollTop;
+    codeBody.replaceChildren(h("div", { class: "ag-code-grid" }, gutter, code));
+    codeBody.scrollTop = scroll;
+  }
+
+  async function copyCode() {
+    try { await navigator.clipboard.writeText(lastCode); flash("Code copied"); }
+    catch { flash("Copy failed: select the code and copy it instead", "error"); }
+  }
+
+  // Esc closes the panel. Notebooks move focus to the cell around the widget, so listen on the
+  // document and accept keys aimed at this widget or at the cell that holds it.
+  const onEsc = (e) => {
+    if (e.key !== "Escape" || !viewing || e.target.closest?.("input, textarea")) return;
+    if (!(root.contains(e.target) || e.target.contains?.(root))) return;
+    e.stopPropagation(); e.preventDefault();
+    closeCode();
+  };
+  document.addEventListener("keydown", onEsc, true);
+
+  const onCustom = (msg) => { if (msg?.type === "source") showSource(msg); };
+  model.on("msg:custom", onCustom);
+
   // ------------------------------------------------------------ notices
   let noticeTimer;
   function flash(text, level = "info") {
@@ -472,7 +564,10 @@ function render({ model, el }) {
   function showPath() { const p = model.get("graph_path"); pathLabel.textContent = p ? p.split(/[\\/]/).pop() : "unsaved"; pathLabel.title = p || "Not saved yet"; }
 
   const handlers = {
-    "change:nodes": () => { renderNodes(); renderFiles(); },
+    "change:nodes": () => {
+      renderNodes(); renderFiles();
+      if (viewing?.id && !model.get("nodes").some((n) => n.id === viewing.id)) closeCode(); // node removed
+    },
     "change:edges": () => renderNodes(),
     "change:status": () => renderNodes(),
     "change:files": () => renderFiles(),
@@ -490,6 +585,8 @@ function render({ model, el }) {
 
   return () => {
     for (const [ev, fn] of Object.entries(handlers)) model.off(ev, fn);
+    model.off("msg:custom", onCustom);
+    document.removeEventListener("keydown", onEsc, true);
     window.removeEventListener("pointermove", onMove);
     window.removeEventListener("pointerup", onUp);
     ro.disconnect();
