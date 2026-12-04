@@ -1,0 +1,203 @@
+"""Saving node results to disk so they survive a kernel restart.
+
+Layout, next to ``my_analysis.graph.json``::
+
+    my_analysis.results/
+      summarize/                 one folder per node (named by node id)
+        meta.json                cache key, run time, duration, and an index of the outputs
+        stdout.txt               anything the step printed (only if it printed something)
+        stats.json               one file per output, in a format that suits its type
+      plot/
+        meta.json
+        figure.png               a picture you can open directly ...
+        figure.pkl               ... and the object itself, used to reload it
+
+Formats: JSON for plain data (dicts, lists, numbers, strings), ``.txt`` for long text,
+``.npy`` for NumPy arrays, ``.parquet`` for pandas tables (``.pkl`` if pyarrow is missing),
+PNG + pickle for matplotlib figures, and pickle for everything else.
+"""
+
+from __future__ import annotations
+
+import json
+import pickle
+import shutil
+import time
+from pathlib import Path
+from typing import Any
+
+META = "meta.json"
+RESULTS_VERSION = 1
+
+
+def results_dir_for(graph_path: Path) -> Path:
+    """``analysis.graph.json`` -> ``analysis.results`` in the same folder."""
+    name = graph_path.name
+    for suffix in (".graph.json", ".json"):
+        if name.endswith(suffix):
+            name = name[: -len(suffix)]
+            break
+    return graph_path.parent / f"{name}.results"
+
+
+# ------------------------------------------------------------------ writing
+def write_node(folder: Path, node_id: str, file: str, cache_key: str, outputs: dict[str, Any],
+               stdout: str, duration: float | None) -> list[str]:
+    """Write a node's results into ``folder`` (replacing what was there).
+
+    Returns the names of outputs that could not be saved (they stay in memory only).
+    """
+    tmp = folder.with_name(folder.name + ".tmp")
+    if tmp.exists():
+        shutil.rmtree(tmp)
+    tmp.mkdir(parents=True)
+    index, skipped = {}, []
+    for name, value in outputs.items():
+        try:
+            index[name] = _write_value(tmp, name, value)
+        except Exception as exc:  # unpicklable objects, missing writers, ...
+            skipped.append(name)
+            index[name] = {"saved": False, "type": _type_name(value), "reason": f"{type(exc).__name__}: {exc}"}
+    if stdout:
+        (tmp / "stdout.txt").write_text(stdout, encoding="utf-8")
+    meta = {
+        "version": RESULTS_VERSION,
+        "node": node_id,
+        "file": file,
+        "cache_key": cache_key,
+        "finished_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+        "duration": duration,
+        "outputs": index,
+    }
+    (tmp / META).write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
+    remove_node(folder)
+    tmp.replace(folder)
+    return skipped
+
+
+def remove_node(folder: Path) -> None:
+    if folder.exists():
+        shutil.rmtree(folder)
+
+
+def _write_value(folder: Path, name: str, value: Any) -> dict:
+    kind = _type_name(value)
+    entry: dict[str, Any] = {"saved": True, "type": kind}
+
+    # matplotlib figure: PNG for people, pickle for reloading
+    if _is_instance(value, "matplotlib.figure", "Figure"):
+        value.savefig(folder / f"{name}.png", dpi=110, bbox_inches="tight")
+        _pickle(folder / f"{name}.pkl", value)
+        entry.update(format="figure", file=f"{name}.pkl", view=f"{name}.png")
+        return entry
+
+    # pandas
+    if _is_instance(value, "pandas", "DataFrame"):
+        try:
+            value.to_parquet(folder / f"{name}.parquet")
+            entry.update(format="parquet", file=f"{name}.parquet")
+            return entry
+        except Exception:
+            pass  # no pyarrow/fastparquet, or columns parquet can't hold
+    # numpy
+    if _is_instance(value, "numpy", "ndarray") and value.dtype != object:
+        import numpy as np
+
+        np.save(folder / f"{name}.npy", value, allow_pickle=False)
+        entry.update(format="npy", file=f"{name}.npy")
+        return entry
+
+    # plain text
+    if isinstance(value, str) and ("\n" in value or len(value) > 200):
+        (folder / f"{name}.txt").write_text(value, encoding="utf-8")
+        entry.update(format="text", file=f"{name}.txt")
+        return entry
+
+    # plain data that survives a JSON round trip exactly
+    if _json_roundtrips(value):
+        (folder / f"{name}.json").write_text(json.dumps(value, indent=2) + "\n", encoding="utf-8")
+        entry.update(format="json", file=f"{name}.json")
+        return entry
+
+    _pickle(folder / f"{name}.pkl", value)
+    entry.update(format="pickle", file=f"{name}.pkl")
+    return entry
+
+
+# ------------------------------------------------------------------ reading
+def read_meta(folder: Path) -> dict | None:
+    try:
+        meta = json.loads((folder / META).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return meta if isinstance(meta, dict) and meta.get("version") == RESULTS_VERSION else None
+
+
+def read_node(folder: Path, meta: dict) -> tuple[dict[str, Any], str] | None:
+    """Load outputs and stdout. Returns None if any output is missing or unreadable."""
+    outputs = {}
+    for name, entry in meta.get("outputs", {}).items():
+        if not entry.get("saved"):
+            return None
+        try:
+            outputs[name] = _read_value(folder / entry["file"], entry["format"])
+        except Exception:
+            return None
+    stdout_file = folder / "stdout.txt"
+    stdout = stdout_file.read_text(encoding="utf-8") if stdout_file.exists() else ""
+    return outputs, stdout
+
+
+def _read_value(path: Path, fmt: str) -> Any:
+    if fmt == "json":
+        return json.loads(path.read_text(encoding="utf-8"))
+    if fmt == "text":
+        return path.read_text(encoding="utf-8")
+    if fmt == "npy":
+        import numpy as np
+
+        return np.load(path, allow_pickle=False)
+    if fmt == "parquet":
+        import pandas as pd
+
+        return pd.read_parquet(path)
+    if fmt in ("pickle", "figure"):
+        with path.open("rb") as f:
+            return pickle.load(f)
+    raise ValueError(f"Unknown format {fmt!r}")
+
+
+# ------------------------------------------------------------------ helpers
+def _pickle(path: Path, value: Any) -> None:
+    data = pickle.dumps(value, protocol=pickle.HIGHEST_PROTOCOL)
+    path.write_bytes(data)
+
+
+def _type_name(value: Any) -> str:
+    t = type(value)
+    return t.__name__ if t.__module__ == "builtins" else f"{t.__module__}.{t.__qualname__}"
+
+
+def _is_instance(value: Any, module_prefix: str, cls_name: str) -> bool:
+    return any(c.__name__ == cls_name and c.__module__.startswith(module_prefix)
+               for c in type(value).__mro__)
+
+
+def _json_roundtrips(value: Any) -> bool:
+    try:
+        return _strict_types(value)
+    except RecursionError:
+        return False
+
+
+def _strict_types(value: Any) -> bool:
+    """True only for exact JSON types (no tuples, no int/float subclasses, no NaN)."""
+    if value is None or type(value) in (bool, int, str):
+        return True
+    if type(value) is float:
+        return value == value and value not in (float("inf"), float("-inf"))
+    if type(value) is list:
+        return all(_strict_types(v) for v in value)
+    if type(value) is dict:
+        return all(type(k) is str and _strict_types(v) for k, v in value.items())
+    return False

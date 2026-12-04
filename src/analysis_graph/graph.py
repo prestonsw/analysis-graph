@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
+from . import results as _results
 from .spec import NodeSpec, parse_source
 
 FORMAT_VERSION = 1
@@ -76,9 +77,13 @@ class Graph:
     >>> g["summarize"].outputs
     """
 
-    def __init__(self, workspace: str | Path = ".", path: str | Path | None = None):
+    def __init__(self, workspace: str | Path = ".", path: str | Path | None = None,
+                 save_results: bool = True, results_dir: str | Path | None = None):
         self.workspace = Path(workspace).resolve()
         self.path = Path(path).resolve() if path else None
+        #: write each node's outputs to disk after it runs (see ``results_dir``)
+        self.save_results = save_results
+        self._results_dir = Path(results_dir).resolve() if results_dir else None
         self.nodes: dict[str, Node] = {}
         self.edges: list[Edge] = []
         self._listeners: list[Callable[[str | None], None]] = []
@@ -132,6 +137,7 @@ class Graph:
 
     def remove(self, node_id: str) -> None:
         self.nodes.pop(node_id)
+        self._forget_results(node_id)
         self.edges = [e for e in self.edges if node_id not in (e.source, e.target)]
         self._emit(None)
 
@@ -247,37 +253,14 @@ class Graph:
 
     def _run_node(self, nid: str, force: bool = False) -> None:
         node = self.nodes[nid]
-        if node.spec.error:
-            self._finish(node, "error", error=node.spec.error)
+        kwargs, cache_key, problem = self._prepare(nid)
+        if problem:
+            self._finish(node, *problem)
             return
-
-        kwargs: dict[str, Any] = {}
-        upstream_keys = []
-        for port in node.spec.inputs:
-            edge = next((e for e in self.incoming(nid) if e.target_port == port.name), None)
-            if edge is not None:
-                src = self.nodes[edge.source]
-                if src.state != "done":
-                    self._finish(node, "blocked", error=f"Waiting on {src.id} ({src.state})")
-                    return
-                if edge.source_port not in src.outputs:
-                    self._finish(node, "error",
-                                 error=f"{src.id} has no output {edge.source_port!r}")
-                    return
-                kwargs[port.name] = src.outputs[edge.source_port]
-                upstream_keys.append(f"{port.name}={src.cache_key}:{edge.source_port}")
-            elif port.name in node.params:
-                kwargs[port.name] = node.params[port.name]
-            elif not port.has_default:
-                self._finish(node, "error", error=f"Input {port.name!r} is not connected and has no value")
-                return
-
-        source = self.source(nid)
-        key_material = json.dumps([source, _jsonable(node.params), sorted(upstream_keys)], default=repr)
-        cache_key = hashlib.sha256(key_material.encode()).hexdigest()[:16]
         if not force and node.state == "done" and node.cache_key == cache_key:
             return
 
+        source = self.source(nid)
         node.state, node.error, node.stdout = "running", None, ""
         self._emit(nid)
         path = self.resolve(node.file)
@@ -309,6 +292,38 @@ class Graph:
         node.cache_key = cache_key
         self._finish(node, "done", start=start)
 
+    def _prepare(self, nid: str) -> tuple[dict[str, Any], str | None, tuple[str, str] | None]:
+        """Gather a node's inputs and compute its cache key without running it.
+
+        Returns ``(kwargs, cache_key, problem)``; ``problem`` is ``(state, error)`` when
+        the node can't run yet.
+        """
+        node = self.nodes[nid]
+        if node.spec.error:
+            return {}, None, ("error", node.spec.error)
+        kwargs: dict[str, Any] = {}
+        upstream_keys = []
+        for port in node.spec.inputs:
+            edge = next((e for e in self.incoming(nid) if e.target_port == port.name), None)
+            if edge is not None:
+                src = self.nodes[edge.source]
+                if src.state != "done":
+                    return {}, None, ("blocked", f"Waiting on {src.id} ({src.state})")
+                if edge.source_port not in src.outputs:
+                    return {}, None, ("error", f"{src.id} has no output {edge.source_port!r}")
+                kwargs[port.name] = src.outputs[edge.source_port]
+                upstream_keys.append(f"{port.name}={src.cache_key}:{edge.source_port}")
+            elif port.name in node.params:
+                kwargs[port.name] = node.params[port.name]
+            elif not port.has_default:
+                return {}, None, ("error", f"Input {port.name!r} is not connected and has no value")
+        try:
+            source = self.source(nid)
+        except OSError as exc:
+            return {}, None, ("error", str(exc))
+        key_material = json.dumps([source, _jsonable(node.params), sorted(upstream_keys)], default=repr)
+        return kwargs, hashlib.sha256(key_material.encode()).hexdigest()[:16], None
+
     def _finish(self, node: Node, state: str, error: str | None = None, start: float | None = None):
         node.state = state
         node.error = error
@@ -316,7 +331,83 @@ class Graph:
         if state != "done":
             node.outputs = {}
             node.cache_key = None
+            self._forget_results(node.id)
+        elif start is not None:  # freshly computed (not a cache hit)
+            self._store_results(node)
         self._emit(node.id)
+
+    # ------------------------------------------------------------- results
+    @property
+    def results_dir(self) -> Path | None:
+        """Folder holding saved outputs: ``<name>.results/`` next to the graph file."""
+        if self._results_dir is not None:
+            return self._results_dir
+        return _results.results_dir_for(self.path) if self.path else None
+
+    @results_dir.setter
+    def results_dir(self, value: str | Path | None) -> None:
+        self._results_dir = Path(value).resolve() if value else None
+
+    def results_folder(self, node_id: str) -> Path | None:
+        """Where ``node_id``'s outputs are saved, e.g. ``analysis.results/summarize``."""
+        base = self.results_dir
+        return base / node_id if base else None
+
+    def _store_results(self, node: Node) -> None:
+        folder = self.results_folder(node.id)
+        if not self.save_results or folder is None:
+            return
+        try:
+            skipped = _results.write_node(folder, node.id, node.file, node.cache_key or "",
+                                          node.outputs, node.stdout, node.duration)
+        except OSError as exc:
+            node.stdout += f"\n[analysis-graph] could not save results: {exc}\n"
+            return
+        if skipped:
+            node.stdout += (f"\n[analysis-graph] kept in memory only (could not be saved): "
+                            f"{', '.join(skipped)}\n")
+
+    def _forget_results(self, node_id: str) -> None:
+        folder = self.results_folder(node_id)
+        if self.save_results and folder is not None:
+            with contextlib.suppress(OSError):
+                _results.remove_node(folder)
+
+    def load_results(self) -> list[str]:
+        """Reload saved outputs from ``results_dir``.
+
+        Nodes whose code, values and inputs still match what produced the saved results come
+        back as ``done`` and are skipped by the next run. The others are loaded as ``stale``:
+        their old outputs can still be read, and the next run recomputes them.
+        Returns the ids of the nodes that were restored as ``done``.
+        """
+        if self.results_dir is None or not self.results_dir.is_dir():
+            return []
+        restored = []
+        try:
+            order = self.topological_order()
+        except GraphError:
+            return []
+        for nid in order:
+            node = self.nodes[nid]
+            folder = self.results_folder(nid)
+            meta = _results.read_meta(folder)
+            if meta is None:
+                continue
+            loaded = _results.read_node(folder, meta)
+            if loaded is None:
+                continue
+            node.outputs, node.stdout = loaded
+            node.duration = meta.get("duration")
+            node.cache_key = meta.get("cache_key")
+            _, key, problem = self._prepare(nid)
+            if problem is None and key == node.cache_key and set(node.outputs) >= set(node.spec.outputs):
+                node.state = "done"
+                restored.append(nid)
+            else:
+                node.state = "stale"
+        self._emit(None)
+        return restored
 
     # --------------------------------------------------------- persistence
     def to_dict(self) -> dict:
@@ -337,14 +428,21 @@ class Graph:
             except ValueError:
                 n["file"] = p.as_posix()
         target.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+        old_results = self.results_dir
         self.path = target
+        if self.results_dir != old_results:  # "save as": bring finished results along
+            for node in self.nodes.values():
+                if node.state == "done":
+                    self._store_results(node)
         return target
 
     @classmethod
-    def load(cls, path: str | Path, workspace: str | Path | None = None) -> "Graph":
+    def load(cls, path: str | Path, workspace: str | Path | None = None,
+             save_results: bool = True) -> "Graph":
+        """Open a ``.graph.json`` file, restoring saved results unless ``save_results=False``."""
         path = Path(path).resolve()
         data = json.loads(path.read_text(encoding="utf-8"))
-        g = cls(workspace or path.parent, path=path)
+        g = cls(workspace or path.parent, path=path, save_results=save_results)
         for n in data.get("nodes", []):
             file = (path.parent / n["file"]).resolve()
             node = Node(id=n["id"], file=g.relpath(file), x=n.get("x", 0), y=n.get("y", 0),
@@ -353,6 +451,8 @@ class Graph:
         for e in data.get("edges", []):
             g.edges.append(Edge(e["source"], e["source_port"], e["target"], e["target_port"]))
         g.refresh()
+        if save_results:
+            g.load_results()
         return g
 
     # ------------------------------------------------------------ helpers

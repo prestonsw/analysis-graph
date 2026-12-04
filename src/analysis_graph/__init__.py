@@ -18,19 +18,23 @@ __version__ = "0.1.0"
 
 
 def canvas(path: str | Path = "analysis.graph.json", workspace: str | Path | None = None,
-           autosave: bool = True, height: int = 620):
+           autosave: bool = True, height: int = 620, save_results: bool = True):
     """Open (or create) a graph file and return its canvas widget.
 
     ``workspace`` is the folder whose ``.py`` files are offered in the sidebar and where
     dropped files are saved. It defaults to the folder that holds the graph file.
+
+    With ``save_results`` (the default), each step's outputs are written to
+    ``<name>.results/<node id>/`` next to the graph file and reloaded when it is reopened,
+    so finished steps don't have to run again after a kernel restart.
     """
     from .widget import GraphWidget
 
     path = Path(path).resolve()
     if path.exists():
-        graph = Graph.load(path, workspace=workspace)
+        graph = Graph.load(path, workspace=workspace, save_results=save_results)
     else:
-        graph = Graph(workspace or path.parent, path=path)
+        graph = Graph(workspace or path.parent, path=path, save_results=save_results)
     return GraphWidget(graph, autosave=autosave, height=height)
 
 

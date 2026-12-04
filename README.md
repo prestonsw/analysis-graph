@@ -49,7 +49,8 @@ The sidebar lists the `.py` files in the folder that holds the graph file.
   **Fit** to frame everything. Double-click a node title to rename it.
 
 The layout, connections and values autosave to the `.graph.json` file, with paths
-relative to it, so it can be committed next to your code.
+relative to it, so it can be committed next to your code. Results go in a separate
+folder (see [Saved results](#saved-results)).
 
 Results are normal Python objects in the kernel:
 
@@ -57,6 +58,39 @@ Results are normal Python objects in the kernel:
 canvas.output("summarize.stats")   # "node.output"
 canvas["summarize"].stdout         # anything the step printed
 ```
+
+### Saved results
+
+Every step's outputs are also written to disk, in a folder next to the graph file, so
+they survive a kernel restart:
+
+```
+my_analysis.graph.json
+my_analysis.results/
+  summarize/            one folder per node, named by its id
+    meta.json           cache key, when it ran, how long it took, and a list of the outputs
+    stdout.txt          what the step printed
+    stats.json          one file per output
+  plot/
+    meta.json
+    figure.png          open it directly ...
+    figure.pkl          ... the figure object itself, used to reload it
+```
+
+Each output gets a format that suits it: `.json` for plain data, `.txt` for long text,
+`.npy` for NumPy arrays, `.parquet` for pandas tables (pickle if `pyarrow` isn't
+installed), PNG + pickle for matplotlib figures, and pickle for anything else.
+
+When you reopen the graph, saved results are loaded back. Steps whose code, values and
+inputs haven't changed show as done and are skipped by the next run. Steps that did change
+load as stale: their old outputs are still readable, and the next run recomputes them.
+A step that errors, or a node you delete, has its folder removed.
+
+Outputs that can't be saved (a lambda, or an instance of a class defined inside the step
+file) stay in memory only, and a note is added to the step's printed output. That step
+runs again after a restart. Pass `save_results=False` to `ag.canvas(...)` or
+`Graph(...)` to keep everything in memory. Add `*.results/` to `.gitignore` if you don't
+want results committed.
 
 ## Writing a node
 
@@ -121,6 +155,7 @@ jupyter lab examples/demo.ipynb
 src/analysis_graph/
   spec.py        reads a file's inputs/outputs with `ast` (no code is run)
   graph.py       nodes, edges, cycle checks, cached topological execution, save/load
+  results.py     writes each node's outputs to <name>.results/ and reads them back
   preview.py     small previews of results (text, HTML tables, PNG figures)
   widget.py      the anywidget: syncs the graph to the canvas and handles its actions
   static/        the canvas itself: plain ES module + CSS, no build step
