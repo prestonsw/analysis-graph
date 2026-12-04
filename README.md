@@ -45,6 +45,8 @@ The sidebar lists the `.py` files in the folder that holds the graph file.
 * **Run:** **Run all**, or ▶ on one node to run it plus everything it depends on.
   Nodes whose code, values and inputs haven't changed are skipped. **Re-run all** ignores
   that cache.
+* **Skip steps:** ⏭ on a card, or select cards (click, Shift-click for more) and press
+  **S**, to leave them out of runs (see [Skipping steps](#skipping-steps)).
 * **Read the code:** click a node card (or its `</>` button), or click a file in the
   sidebar, to open its source in a read-only panel with line numbers and syntax
   highlighting. **Copy** copies it, ↻ re-reads it from disk, and × or Esc closes it.
@@ -133,6 +135,32 @@ objects you can use straight away. That means:
 * Each step's `print` output is still captured separately.
 * Interrupting the kernel stops the run. Steps already running on a thread can't be
   stopped mid-way, so they finish in the background and their results are thrown away.
+
+### Skipping steps
+
+Mark a step as skipped when you don't want it to run, for example a step that rebuilds a
+Snowflake table you already have. Click ⏭ on its card, or select several cards (click one,
+Shift-click more) and press **S**. Press **S** again, or ⏭, to include them again. The
+toolbar shows how many steps are skipped, with a button to include them all again.
+
+* A skipped card is greyed out with a dashed border, and the setting is saved in the
+  `.graph.json` file, so it stays skipped until you change it.
+* **Run all** and ▶ leave skipped steps out. The steps below a skipped step use its last
+  result (from this session, or reloaded from disk), even if its code or values have
+  changed since. If it has no result yet, the card says *no result yet* and the steps
+  below it are blocked with a message saying why.
+* ▶ on a card doesn't run anything above a skipped step either, since nothing there is
+  needed.
+* ▶ on a skipped card itself does run it (it stays marked as skipped).
+
+From Python:
+
+```python
+g.skip("build_driver_table")              # saved on the graph, like ⏭
+g.unskip("build_driver_table")            # or g.unskip() for all of them
+g.skipped                                 # ["build_driver_table", ...]
+g.run(skip=["build_driver_table"])        # just for this run
+```
 
 ## Writing a node
 

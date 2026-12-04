@@ -37,6 +37,8 @@ class Node:
     y: float = 0.0
     label: str | None = None
     params: dict[str, Any] = field(default_factory=dict)
+    #: left out of runs: downstream steps reuse its last result (see ``Graph.skip``)
+    skip: bool = False
 
     # runtime state (not saved)
     spec: NodeSpec = field(default_factory=NodeSpec, repr=False)
@@ -51,6 +53,8 @@ class Node:
         d = {"id": self.id, "file": self.file, "x": self.x, "y": self.y, "params": self.params}
         if self.label:
             d["label"] = self.label
+        if self.skip:
+            d["skip"] = True
         return d
 
 
@@ -92,6 +96,8 @@ class Graph:
         self.nodes: dict[str, Node] = {}
         self.edges: list[Edge] = []
         self._listeners: list[Callable[[str | None], None]] = []
+        self._run_skip: set[str] = set()  # extra steps skipped by the run in progress
+        self._run_unskip: set[str] = set()  # skipped steps a run was asked for by name
         #: most steps to run at once; ``None`` picks one from the CPU count, ``1`` turns
         #: parallel runs off
         self.max_workers = max_workers
@@ -182,6 +188,40 @@ class Graph:
         self._mark_stale(node_id)
         self._emit(node_id)
 
+    def skip(self, *node_ids: str, skip: bool = True) -> None:
+        """Leave these steps out of runs until :meth:`unskip` is called (saved in the graph file).
+
+        A skipped step keeps its last result, and the steps below it use that result as
+        their input. If it has no result yet, the steps below it are blocked instead.
+        Naming a skipped step directly, as in ``run("step")``, still runs it.
+        """
+        for nid in node_ids:
+            if nid not in self.nodes:
+                raise GraphError(f"Unknown node {nid!r}")
+        for nid in node_ids:
+            self.nodes[nid].skip = skip
+        self._emit(None)
+
+    def unskip(self, *node_ids: str) -> None:
+        """Include these steps in runs again; with no ids, every skipped step."""
+        self.skip(*(node_ids or [n for n, node in self.nodes.items() if node.skip]), skip=False)
+
+    @property
+    def skipped(self) -> list[str]:
+        """Ids of the steps that are set to be skipped."""
+        return [nid for nid, n in self.nodes.items() if n.skip]
+
+    def is_skipped(self, node_id: str) -> bool:
+        """True if ``node_id`` is skipped, either saved on the node or for the run in progress."""
+        node = self.nodes.get(node_id)
+        return node is not None and (node.skip or node_id in self._run_skip)
+
+    def has_result(self, node_id: str) -> bool:
+        """True if the step holds outputs that the steps below it could use."""
+        node = self.nodes[node_id]
+        return node.state in ("done", "stale") and bool(node.outputs) \
+            and set(node.outputs) >= set(node.spec.outputs)
+
     def refresh(self, node_id: str | None = None) -> None:
         """Re-read node files to pick up new inputs/outputs."""
         ids = [node_id] if node_id else list(self.nodes)
@@ -243,7 +283,8 @@ class Graph:
         return order
 
     # ------------------------------------------------------------ execution
-    def run(self, *targets: str, force: bool = False, max_workers: int | None = None) -> "Graph":
+    def run(self, *targets: str, force: bool = False, max_workers: int | None = None,
+            skip: Iterable[str] = ()) -> "Graph":
         """Run the graph. With targets, run only those nodes and what they depend on.
 
         Each step starts as soon as everything it depends on has finished, so independent
@@ -254,20 +295,52 @@ class Graph:
 
         Nodes whose source, parameters and upstream results are unchanged are skipped
         unless ``force`` is set.
+
+        Steps marked with :meth:`skip`, plus any listed in ``skip`` for this run only, are
+        not run: the steps below them use their last result (or are blocked if there is
+        none), and what feeds only them isn't run either. A target named directly runs
+        even if it is marked as skipped.
         """
+        skip = {skip} if isinstance(skip, str) else set(skip)
+        for nid in skip:
+            if nid not in self.nodes:
+                raise GraphError(f"Unknown node {nid!r}")
+        skipping = (skip | set(self.skipped)) - set(targets)
         if targets:
             needed = set()
             for t in targets:
-                needed |= self.ancestors(t) | {t}
+                needed |= self._needed_for(t, skipping)
         else:
             needed = set(self.nodes)
         self.refresh()
         order = self.topological_order(needed)
         workers = self._worker_count(max_workers)
         dirs = {str(self.resolve(self.nodes[n].file).parent) for n in order}
-        with _run_environment(self.workspace, dirs):
-            self._schedule(order, force, workers)
+        self._run_skip = skip - set(targets)
+        # with a target named, the steps it overrides are run even if marked skipped
+        self._run_unskip = {t for t in targets if self.nodes[t].skip}
+        try:
+            with _run_environment(self.workspace, dirs):
+                self._schedule(order, force, workers, skipping)
+        finally:
+            self._run_skip, self._run_unskip = set(), set()
+            for nid in skip:
+                if nid in self.nodes:
+                    self._emit(nid)
         return self
+
+    def _needed_for(self, target: str, skipping: set[str]) -> set[str]:
+        """``target`` and its ancestors, without going above skipped steps."""
+        seen = {target}
+        stack = [target]
+        while stack:
+            nid = stack.pop()
+            if nid in skipping:
+                continue
+            for p in self.parents(nid) - seen:
+                seen.add(p)
+                stack.append(p)
+        return seen
 
     def _worker_count(self, override: int | None) -> int:
         n = override if override is not None else self.max_workers
@@ -275,7 +348,8 @@ class Graph:
             n = min(DEFAULT_MAX_WORKERS, os.cpu_count() or 1)
         return max(1, int(n))
 
-    def _schedule(self, order: list[str], force: bool, workers: int) -> None:
+    def _schedule(self, order: list[str], force: bool, workers: int,
+                  skipping: set[str] = frozenset()) -> None:
         """Start each node once all of its parents have finished, up to ``workers`` at once.
 
         Graph state is only touched (and listeners only called) from the calling thread;
@@ -311,7 +385,7 @@ class Graph:
                     if len(running) >= workers:
                         break
                     ready.remove(nid)
-                    job = self._start(nid, force)
+                    job = self._start(nid, force, nid in skipping)
                     if job is None:
                         release(nid)
                         continue
@@ -322,7 +396,7 @@ class Graph:
                 main = next((n for n in ready if on_main_thread(n)), None)
                 if main is not None and len(running) < workers:
                     ready.remove(main)
-                    job = current = self._start(main, force)
+                    job = current = self._start(main, force, main in skipping)
                     if job is not None:
                         self._complete(job, _execute(job))
                     current = None
@@ -362,14 +436,22 @@ class Graph:
         """True while a run is in progress and ``node_id`` is waiting for its turn."""
         return node_id in self._queued
 
-    def _start(self, nid: str, force: bool) -> "_Job | None":
+    def _start(self, nid: str, force: bool, skipped: bool = False) -> "_Job | None":
         """Prepare a node and mark it running; ``None`` if it was settled without running."""
         node = self.nodes[nid]
+        if skipped:  # left as it is: its last result (if any) feeds the steps below
+            self._queued.discard(nid)
+            self._emit(nid)
+            return None
         kwargs, cache_key, problem = self._prepare(nid)
         if problem:
             self._finish(node, *problem)
             return None
-        if not force and node.state == "done" and node.cache_key == cache_key:
+        if not force and node.cache_key == cache_key and (
+                node.state == "done" or (node.state == "stale" and self.has_result(nid))):
+            if node.state != "done":  # marked stale, but nothing it depends on really changed
+                node.state = "done"
+                self._emit(nid)
             return None
         source = self.source(nid)
         node.state, node.error, node.stdout = "running", None, ""
@@ -404,7 +486,11 @@ class Graph:
             edge = next((e for e in self.incoming(nid) if e.target_port == port.name), None)
             if edge is not None:
                 src = self.nodes[edge.source]
-                if src.state != "done":
+                if self._skipping(src.id) and src.state != "done":
+                    if not self.has_result(src.id):
+                        return {}, None, ("blocked", f"{src.id} is skipped and has no saved "
+                                                     f"result to use. Run it once, or un-skip it.")
+                elif src.state != "done":
                     return {}, None, ("blocked", f"Waiting on {src.id} ({src.state})")
                 if edge.source_port not in src.outputs:
                     return {}, None, ("error", f"{src.id} has no output {edge.source_port!r}")
@@ -420,6 +506,9 @@ class Graph:
             return {}, None, ("error", str(exc))
         key_material = json.dumps([source, _jsonable(node.params), sorted(upstream_keys)], default=repr)
         return kwargs, hashlib.sha256(key_material.encode()).hexdigest()[:16], None
+
+    def _skipping(self, node_id: str) -> bool:
+        return self.is_skipped(node_id) and node_id not in self._run_unskip
 
     def _finish(self, node: Node, state: str, error: str | None = None, start: float | None = None):
         node.state = state
@@ -563,7 +652,8 @@ class Graph:
         for n in data.get("nodes", []):
             file = (path.parent / n["file"]).resolve()
             node = Node(id=n["id"], file=g.relpath(file), x=n.get("x", 0), y=n.get("y", 0),
-                        label=n.get("label"), params=n.get("params", {}))
+                        label=n.get("label"), params=n.get("params", {}),
+                        skip=bool(n.get("skip", False)))
             g.nodes[node.id] = node
         for e in data.get("edges", []):
             g.edges.append(Edge(e["source"], e["source_port"], e["target"], e["target_port"]))

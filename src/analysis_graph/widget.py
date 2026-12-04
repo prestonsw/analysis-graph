@@ -58,8 +58,16 @@ class GraphWidget(anywidget.AnyWidget):
         self.files = self.graph.python_files()
 
     # ----------------------------------------------------------- python API
-    def run(self, *targets: str, force: bool = False) -> Graph:
-        return self.graph.run(*targets, force=force)
+    def run(self, *targets: str, force: bool = False, skip=()) -> Graph:
+        return self.graph.run(*targets, force=force, skip=skip)
+
+    def skip(self, *node_ids: str) -> None:
+        """Leave these steps out of runs (see :meth:`Graph.skip`)."""
+        self.graph.skip(*node_ids)
+
+    def unskip(self, *node_ids: str) -> None:
+        """Include these steps in runs again; with no ids, every skipped step."""
+        self.graph.unskip(*node_ids)
 
     def __getitem__(self, node_id: str):
         return self.graph[node_id]
@@ -82,6 +90,7 @@ class GraphWidget(anywidget.AnyWidget):
                 "outputs": list(n.spec.outputs),
                 "params": {k: _param_repr(v) for k, v in n.params.items()},
                 "spec_error": n.spec.error,
+                "skip": n.skip,
             }
             for n in g.nodes.values()
         ]
@@ -93,10 +102,15 @@ class GraphWidget(anywidget.AnyWidget):
         return {
             "state": n.state,
             "queued": self.graph.is_queued(node_id),
+            # skipped (saved on the node, or just for the run in progress), and whether it
+            # has a result the steps below it can use
+            "skipped": self.graph.is_skipped(node_id),
+            "has_result": self.graph.has_result(node_id),
             "error": n.error,
             "stdout": n.stdout[-4000:],
             "duration": n.duration,
-            "previews": {k: preview(v) for k, v in n.outputs.items()} if n.state == "done" else {},
+            "previews": ({k: preview(v) for k, v in n.outputs.items()}
+                         if n.state == "done" or (n.skip and self.graph.has_result(node_id)) else {}),
             "files": self._output_files(node_id),
         }
 
@@ -246,14 +260,27 @@ class GraphWidget(anywidget.AnyWidget):
         self._push_structure()
         self._autosave()
 
+    def _msg_skip(self, msg):
+        ids = [i for i in msg.get("ids", []) if i in self.graph.nodes]
+        if ids:
+            self.graph.skip(*ids, skip=bool(msg.get("skip", True)))
+        elif not msg.get("skip", True):
+            self.graph.unskip()
+
     def _msg_run(self, msg):
         target = msg.get("id")
         self.graph.run(*( [target] if target else [] ), force=bool(msg.get("force")))
         failed = [n.id for n in self.graph.nodes.values() if n.state == "error"]
+        skipped = self.graph.skipped
+        note = f" ({len(skipped)} skipped)" if skipped and not target else ""
         if failed:
-            self._notify(f"Errors in: {', '.join(failed)}", "error")
+            self._notify(f"Errors in: {', '.join(failed)}{note}", "error")
         else:
-            self._notify("Run complete")
+            blocked = [n.id for n in self.graph.nodes.values() if n.state == "blocked"]
+            if blocked:
+                self._notify(f"Blocked: {', '.join(blocked)}{note}", "error")
+            else:
+                self._notify(f"Run complete{note}")
 
     def _msg_refresh(self, _msg):
         self.files = self.graph.python_files()
