@@ -1,0 +1,7 @@
+{
+  "ServerApp": {
+    "jpserver_extensions": {
+      "analysis_graph.jupyter_ext": true
+    }
+  }
+}

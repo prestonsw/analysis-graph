@@ -1,0 +1,20 @@
+/* The canvas as a whole tab: fill the window, no card border. */
+html, body { margin: 0; height: 100%; overflow: hidden; background: #f7faf4; }
+body[data-jp-theme-light="false"] { background: #17202a; }
+#app { position: absolute; inset: 0; }
+#app > .ag-root { height: 100% !important; border: 0; border-radius: 0; }
+
+.ag-conn {
+  position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+  background: rgba(247, 250, 244, 0.72); z-index: 100;
+  font: 13px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+}
+.ag-conn[hidden] { display: none; }
+body[data-jp-theme-light="false"] .ag-conn { background: rgba(23, 32, 42, 0.72); color: #e3ecf2; }
+.ag-conn-box {
+  max-width: 420px; padding: 18px 22px; border-radius: 8px; background: #fff; color: #1d2b36;
+  box-shadow: 0 4px 24px rgba(20, 40, 60, 0.18); text-align: center;
+}
+body[data-jp-theme-light="false"] .ag-conn-box { background: #222e3a; color: #e3ecf2; }
+.ag-conn-title { font-weight: 600; margin-bottom: 4px; }
+.ag-conn-text { color: #61727f; }

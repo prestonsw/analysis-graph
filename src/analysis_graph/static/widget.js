@@ -4,10 +4,15 @@
 const GRID = 20; // minor grid spacing in world units; nodes snap to it
 const MAJOR = 5; // a major line every 5 minor lines
 
+// When the canvas is a whole tab (tab.js), __agHost names the app around it and __agPost
+// sends it messages ("open this file", "show it in the file browser").
+const host = () => globalThis.__agHost || "notebook";
+const hostPost = (msg) => globalThis.__agPost?.(msg);
+
 // VS Code notebooks: desktop serves outputs from vscode-webview://, while VS Code for the Web
 // (and code-server) uses https, so also look for the widget loader VS Code's Jupyter support adds.
 function inVSCode() {
-  return location.protocol.startsWith("vscode") || typeof globalThis.acquireVsCodeApi === "function" ||
+  return globalThis.__agHost === "vscode" || location.protocol.startsWith("vscode") || typeof globalThis.acquireVsCodeApi === "function" ||
     !!(globalThis.vscIPyWidgets8 || globalThis.vscIPyWidgets7 || globalThis.ipywidgetsKernel);
 }
 
@@ -689,10 +694,22 @@ function render({ model, el }) {
     if (!tf) return;
     e.preventDefault(); e.stopPropagation();
     const items = [];
-    const tree = jupyterTreeUrl(tf.file);
-    if (tree) items.push(["Show in Jupyter file browser", () => window.open(tree, "_blank", "noopener")]);
+    if (host() === "jupyterlab") {
+      // A tab in JupyterLab: open files and show them in the file browser of the same window.
+      const sp = serverPath(tf.file);
+      if (sp) {
+        items.push([tf.image ? "Open image in JupyterLab" : "Open in JupyterLab editor", () => hostPost({ type: "ag-open", path: sp.path })]);
+        items.push(["Show in file browser", () => hostPost({ type: "ag-reveal", path: sp.path })]);
+      }
+    } else if (host() === "vscode") {
+      items.push([tf.image ? "Open image in VS Code" : "Open in editor", () => hostPost({ type: "ag-open", path: absolutePath(tf.file) })]);
+      items.push(["Reveal in Explorer view", () => hostPost({ type: "ag-reveal", path: absolutePath(tf.file) })]);
+    } else {
+      const tree = jupyterTreeUrl(tf.file);
+      if (tree) items.push(["Show in Jupyter file browser", () => window.open(tree, "_blank", "noopener")]);
+    }
     items.push([`Show in ${model.get("file_manager") || "file manager"}`, () => model.send({ type: "reveal", ...target })]);
-    if (tf.image) {
+    if (tf.image && host() !== "jupyterlab" && host() !== "vscode") {
       const url = jupyterFilesUrl(tf.file, tf.version);
       if (url) items.push(["Open image in new browser tab", () => window.open(url, "_blank", "noopener")]);
     }
@@ -732,7 +749,12 @@ function render({ model, el }) {
   function jupyterServer() {
     if (inVSCode()) return null;
     let page = null;
-    try { const cfg = document.getElementById("jupyter-config-data"); page = cfg ? JSON.parse(cfg.textContent) : null; } catch { page = null; }
+    try {
+      // In a JupyterLab tab the canvas is a frame served through the Jupyter server: read the page around it.
+      const doc = host() === "jupyterlab" ? window.parent.document : document;
+      const cfg = doc.getElementById("jupyter-config-data");
+      page = cfg ? JSON.parse(cfg.textContent) : null;
+    } catch { page = null; }
     const roots = model.get("jupyter_roots") || [];
     if (!page || !roots.length) return null;
     const norm = (b) => (b || "/").replace(/\/?$/, "/");
@@ -774,7 +796,7 @@ function render({ model, el }) {
   }
 
   // ------------------------------------------------------------ wiring
-  function sizeRoot() { root.style.height = `${model.get("height")}px`; }
+  function sizeRoot() { const hh = model.get("height"); root.style.height = hh > 0 ? `${hh}px` : "100%"; } // 0: fill a tab
   function showPath() { const p = model.get("graph_path"); pathLabel.textContent = p ? p.split(/[\\/]/).pop() : "unsaved"; pathLabel.title = p || "Not saved yet"; }
 
   const handlers = {

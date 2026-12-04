@@ -9,13 +9,16 @@ description = "Wire Python files together on a graph-paper canvas inside Jupyter
 readme = "README.md"
 requires-python = ">=3.9"
 license = { text = "MIT" }
-dependencies = ["anywidget>=0.9"]
+dependencies = ["anywidget>=0.9", "tornado>=6.1"]
 keywords = ["jupyter", "widget", "dataflow", "graph", "analysis", "notebook"]
 classifiers = [
   "Framework :: Jupyter",
   "Framework :: Jupyter :: JupyterLab",
   "Programming Language :: Python :: 3",
 ]
+
+[project.scripts]
+analysis-graph = "analysis_graph.server:main"
 
 [project.optional-dependencies]
 dev = ["pytest", "jupyterlab", "ipykernel", "nbclient", "playwright"]
@@ -27,3 +30,11 @@ packages = ["src/analysis_graph"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+# JupyterLab: open .graph.json files in their own tab (built from jupyterlab-ext/).
+[tool.hatch.build.targets.wheel.shared-data]
+"src/analysis_graph/labextension" = "share/jupyter/labextensions/analysis-graph-jupyterlab"
+"jupyter-config/jupyter_server_config.d/analysis_graph.json" = "etc/jupyter/jupyter_server_config.d/analysis_graph.json"
+
+[tool.hatch.build.targets.sdist]
+exclude = ["jupyterlab-ext/node_modules", "vscode-extension/node_modules"]

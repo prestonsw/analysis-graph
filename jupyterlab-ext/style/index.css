@@ -1,0 +1,14 @@
+.ag-lab-panel { position: relative; overflow: hidden; background: var(--jp-layout-color1); }
+.ag-lab-frame { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
+.ag-lab-status {
+  position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+  padding: 24px; text-align: center; white-space: pre-wrap;
+  color: var(--jp-ui-font-color2); font-size: var(--jp-ui-font-size1);
+  background: var(--jp-layout-color1);
+}
+.ag-lab-status[hidden] { display: none; }
+.ag-lab-status.ag-lab-error { color: var(--jp-error-color1); }
+.ag-lab-python {
+  display: flex; align-items: center; padding: 0 8px;
+  color: var(--jp-ui-font-color2); font-size: var(--jp-ui-font-size1);
+}
