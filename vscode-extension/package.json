@@ -1,0 +1,47 @@
+{
+  "name": "analysis-graph",
+  "displayName": "Analysis Graph",
+  "description": "Open .graph.json files as an analysis-graph canvas in their own editor tab.",
+  "version": "0.1.0",
+  "publisher": "prestonsw",
+  "license": "MIT",
+  "engines": { "vscode": "^1.80.0" },
+  "categories": ["Data Science", "Visualization", "Notebooks"],
+  "main": "./extension.js",
+  "activationEvents": [],
+  "extensionDependencies": [],
+  "contributes": {
+    "customEditors": [
+      {
+        "viewType": "analysisGraph.canvas",
+        "displayName": "Analysis Graph",
+        "selector": [{ "filenamePattern": "*.graph.json" }],
+        "priority": "default"
+      }
+    ],
+    "commands": [
+      { "command": "analysisGraph.new", "title": "New Analysis Graph", "category": "Analysis Graph" },
+      { "command": "analysisGraph.restart", "title": "Restart Python for This Graph", "category": "Analysis Graph", "icon": "$(debug-restart)" },
+      { "command": "analysisGraph.openAsText", "title": "Open Graph File as Text", "category": "Analysis Graph", "icon": "$(go-to-file)" }
+    ],
+    "menus": {
+      "editor/title": [
+        { "command": "analysisGraph.restart", "when": "activeCustomEditorId == analysisGraph.canvas", "group": "navigation" },
+        { "command": "analysisGraph.openAsText", "when": "activeCustomEditorId == analysisGraph.canvas", "group": "navigation" }
+      ],
+      "explorer/context": [
+        { "command": "analysisGraph.new", "when": "explorerResourceIsFolder", "group": "navigation@9" }
+      ]
+    },
+    "configuration": {
+      "title": "Analysis Graph",
+      "properties": {
+        "analysisGraph.python": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "Python that runs the graph's steps. Leave empty to use the interpreter selected with **Python: Select Interpreter**. It needs `analysis-graph` installed."
+        }
+      }
+    }
+  }
+}

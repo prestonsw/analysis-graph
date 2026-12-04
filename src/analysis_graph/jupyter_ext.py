@@ -50,11 +50,11 @@ class Session:
         return self.proc is not None and self.proc.returncode is None
 
     async def start(self) -> None:
-        env = dict(os.environ, PYTHONUNBUFFERED="1")
-        env.pop("ANALYSIS_GRAPH_TOKEN", None)
+        # The token goes in the environment, so other users can't read it from the process list.
+        env = dict(os.environ, PYTHONUNBUFFERED="1", ANALYSIS_GRAPH_TOKEN=self.token)
         self.proc = await asyncio.create_subprocess_exec(
             self.python, "-m", "analysis_graph", "serve", str(self.path),
-            "--port", "0", "--token", self.token, "--exit-on-stdin-close",
+            "--port", "0", "--exit-on-stdin-close",
             cwd=str(self.path.parent), env=env,
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
@@ -191,7 +191,7 @@ class SessionsHandler(APIHandler):
             self.set_status(500)
             self.finish(json.dumps({"error": str(exc)}))
             return
-        url = url_path_join(self.base_url, "analysis-graph", "s", s.id, "") + "?host=jupyterlab"
+        url = url_path_join(self.base_url, "analysis-graph", "s", s.id) + "/?host=jupyterlab"
         self.finish(json.dumps({"url": url, "id": s.id, "python": s.info.get("python"),
                                 "version": s.info.get("version")}))
 
