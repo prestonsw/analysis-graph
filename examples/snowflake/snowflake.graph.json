@@ -1,0 +1,78 @@
+{
+  "version": 1,
+  "nodes": [
+    {
+      "id": "recent_orders",
+      "file": "recent_orders.py",
+      "x": 40,
+      "y": 200,
+      "params": {}
+    },
+    {
+      "id": "customers",
+      "file": "customer_driver.py",
+      "x": 380,
+      "y": 60,
+      "params": {}
+    },
+    {
+      "id": "products",
+      "file": "product_driver.py",
+      "x": 380,
+      "y": 340,
+      "params": {}
+    },
+    {
+      "id": "segment_mix",
+      "file": "segment_mix.py",
+      "x": 720,
+      "y": 200,
+      "params": {}
+    },
+    {
+      "id": "chart",
+      "file": "chart.py",
+      "x": 1060,
+      "y": 200,
+      "params": {}
+    }
+  ],
+  "edges": [
+    {
+      "source": "recent_orders",
+      "source_port": "orders",
+      "target": "customers",
+      "target_port": "orders"
+    },
+    {
+      "source": "recent_orders",
+      "source_port": "orders",
+      "target": "products",
+      "target_port": "orders"
+    },
+    {
+      "source": "recent_orders",
+      "source_port": "orders",
+      "target": "segment_mix",
+      "target_port": "orders"
+    },
+    {
+      "source": "customers",
+      "source_port": "customers",
+      "target": "segment_mix",
+      "target_port": "customers"
+    },
+    {
+      "source": "products",
+      "source_port": "products",
+      "target": "segment_mix",
+      "target_port": "products"
+    },
+    {
+      "source": "segment_mix",
+      "source_port": "mix",
+      "target": "chart",
+      "target_port": "mix"
+    }
+  ]
+}

@@ -17,6 +17,9 @@ Steps run in parallel when they can. A file that uses ``matplotlib.pyplot`` (or 
 pylab, which use it) runs on the kernel's main thread instead, one at a time, because pyplot
 is not thread-safe. ``PARALLEL = False`` at the top of a file forces that for any step, and
 ``PARALLEL = True`` opts a pyplot file back in.
+
+A parameter named ``sf`` is not an input port: the graph passes in its shared Snowflake
+session there (see :mod:`analysis_graph.snowflake_session`).
 """
 
 from __future__ import annotations
@@ -29,6 +32,8 @@ ENTRYPOINT = "run"
 DEFAULT_OUTPUT = "result"
 #: modules whose use means a step must not run on a worker thread
 MAIN_THREAD_MODULES = ("matplotlib.pyplot", "pylab", "seaborn")
+#: ``run`` parameters the graph fills in itself; they don't appear as input ports
+INJECTED_PARAMS = ("sf",)
 
 
 @dataclass
@@ -49,6 +54,12 @@ class NodeSpec:
     error: str | None = None
     #: run on the kernel's main thread, never alongside another main-thread step
     main_thread: bool = False
+    #: injected parameters ``run`` asks for, e.g. ``["sf"]`` for the Snowflake session
+    injected: list[str] = field(default_factory=list)
+
+    @property
+    def uses_snowflake(self) -> bool:
+        return "sf" in self.injected
 
     @property
     def input_names(self) -> list[str]:
@@ -91,17 +102,20 @@ def parse_source(source: str) -> NodeSpec:
                         error=f"No `def {ENTRYPOINT}(...)` function found", main_thread=main_thread)
 
     inputs: list[Port] = []
+    injected: list[str] = []
     args = run_fn.args
     positional = list(args.posonlyargs) + list(args.args)
     defaults: list[ast.expr | None] = [None] * (len(positional) - len(args.defaults)) + list(args.defaults)
-    for arg, default in zip(positional, defaults):
-        inputs.append(_port(arg.arg, default))
-    for arg, default in zip(args.kwonlyargs, args.kw_defaults):
-        inputs.append(_port(arg.arg, default))
+    for arg, default in list(zip(positional, defaults)) + list(zip(args.kwonlyargs, args.kw_defaults)):
+        if arg.arg in INJECTED_PARAMS:
+            injected.append(arg.arg)
+        else:
+            inputs.append(_port(arg.arg, default))
 
     outputs = declared if declared is not None else _returned_keys(run_fn)
     return NodeSpec(inputs=inputs, outputs=outputs or [DEFAULT_OUTPUT],
-                    doc=doc or (ast.get_docstring(run_fn) or ""), main_thread=main_thread)
+                    doc=doc or (ast.get_docstring(run_fn) or ""), main_thread=main_thread,
+                    injected=injected)
 
 
 def parse_file(path: str | Path) -> NodeSpec:

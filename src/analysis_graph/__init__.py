@@ -10,15 +10,17 @@ from __future__ import annotations
 from pathlib import Path
 
 from .graph import Edge, Graph, GraphError, Node
+from .snowflake_session import Snowflake, SnowflakeError
 from .spec import NodeSpec, parse_file, parse_source
 
 __all__ = ["Graph", "GraphError", "Node", "Edge", "NodeSpec", "parse_file", "parse_source",
-           "canvas", "GraphWidget"]
+           "canvas", "GraphWidget", "Snowflake", "SnowflakeError", "snowflake"]
 __version__ = "0.1.0"
 
 
 def canvas(path: str | Path = "analysis.graph.json", workspace: str | Path | None = None,
-           autosave: bool = True, height: int = 620, save_results: bool = True):
+           autosave: bool = True, height: int = 620, save_results: bool = True,
+           snowflake: str | dict | None = None):
     """Open (or create) a graph file and return its canvas widget.
 
     ``workspace`` is the folder whose ``.py`` files are offered in the sidebar and where
@@ -27,15 +29,31 @@ def canvas(path: str | Path = "analysis.graph.json", workspace: str | Path | Non
     With ``save_results`` (the default), each step's outputs are written to
     ``<name>.results/<node id>/`` next to the graph file and reloaded when it is reopened,
     so finished steps don't have to run again after a kernel restart.
+
+    ``snowflake`` picks the connection that steps with an ``sf`` parameter share: the name
+    of a connection in ``connections.toml``, or a dict of non-secret settings such as
+    ``{"connection_name": "analytics", "warehouse": "ANALYTICS_WH"}``. It is saved in the
+    graph file. Without it, the default connection from ``connections.toml`` is used.
     """
     from .widget import GraphWidget
 
     path = Path(path).resolve()
     if path.exists():
-        graph = Graph.load(path, workspace=workspace, save_results=save_results)
+        graph = Graph.load(path, workspace=workspace, save_results=save_results,
+                           snowflake=snowflake)
     else:
-        graph = Graph(workspace or path.parent, path=path, save_results=save_results)
+        graph = Graph(workspace or path.parent, path=path, save_results=save_results,
+                      snowflake=snowflake)
     return GraphWidget(graph, autosave=autosave, height=height)
+
+
+def snowflake() -> Snowflake:
+    """Inside a running step: the Snowflake session its graph shares.
+
+    Same object as the ``sf`` parameter; handy in helper modules a step imports.
+    """
+    from .snowflake_session import current
+    return current()
 
 
 def __getattr__(name):
