@@ -72,6 +72,7 @@ class GraphPanel extends Widget {
     this.status.textContent = restart ? "Restarting Python…" : "Starting Python…";
     this.status.classList.remove("ag-lab-error");
     this.status.hidden = false;
+    if (restart) this.frame.src = "about:blank"; // so the old page stops reconnecting
     try {
       const s = await api("POST", { path: this.path, client: this.client, restart });
       this.info = s;

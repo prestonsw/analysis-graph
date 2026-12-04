@@ -1,6 +1,7 @@
 # analysis-graph
 
-Wire Python files together on a graph-paper canvas, right inside a notebook.
+Wire Python files together on a graph-paper canvas: in its own JupyterLab or VS Code tab,
+or right inside a notebook.
 
 Each node on the grid is an ordinary `.py` file. Its `run(...)` parameters become input
 ports, and whatever it returns becomes output ports. Connect an output to an input and the
@@ -8,9 +9,10 @@ value flows downstream. Branch freely: one result can feed many steps, and only 
 of the graph you changed re-run. Think of it as a notebook that can fork, laid out so you
 can see how the analysis fits together.
 
-It runs anywhere Jupyter widgets do: **JupyterLab / Jupyter Notebook in the browser**,
-**VS Code notebooks**, and Colab. The canvas is an [anywidget](https://anywidget.dev), so
-there is no separate extension to install.
+Open a `.graph.json` file and the canvas fills its own tab in **JupyterLab** or
+**VS Code**, with a Python process behind it running the steps (see
+[Its own tab](#its-own-tab)). It also works as the output of a notebook cell anywhere
+Jupyter widgets do (JupyterLab, Notebook, VS Code notebooks, Colab).
 
 ![canvas](docs/canvas.png)
 
@@ -27,7 +29,41 @@ has `analysis-graph` installed, and run the cell. To drop a `.py` file from VS C
 Explorer (or from your computer) onto the grid, hold **Shift** as you drop: without it,
 VS Code catches the drop and opens the file in an editor tab instead.
 
-## Quick start
+## Its own tab
+
+Double-click a `.graph.json` file and it opens as a canvas in a tab of its own, like a
+notebook does. No notebook or kernel to set up: a Python process starts with the tab and
+runs the steps, and stops when you close the last tab showing that graph.
+
+**JupyterLab.** `pip install analysis-graph` into the environment that runs JupyterLab,
+then restart JupyterLab. Double-click any `*.graph.json` file, or use
+**File ▸ New Launcher ▸ Analysis Graph** to start one. The tab's toolbar has
+**Restart Python** and shows the Python version in use. Right-click a card for
+**Open in JupyterLab editor** and **Show in file browser**.
+Steps run with the Python that runs JupyterLab. To use another environment (one with
+your Snowflake packages, say), set `ANALYSIS_GRAPH_PYTHON=/path/to/python` before
+starting JupyterLab, or `c.AnalysisGraph.python = "/path/to/python"` in
+`jupyter_server_config.py`. That environment needs `analysis-graph` installed too.
+To see the file as JSON, right-click it ▸ **Open With ▸ Editor**.
+
+**VS Code.** Install the extension from `vscode-extension/`
+(`analysis-graph-0.1.0.vsix`: **Extensions ▸ ⋯ ▸ Install from VSIX…**). Double-click a
+`*.graph.json` file in the Explorer. Steps run in the interpreter picked with
+**Python: Select Interpreter** (or the `analysisGraph.python` setting), which needs
+`analysis-graph` installed. The tab's title bar has **Restart Python** and **Open Graph
+File as Text**; right-click a folder ▸ **New Analysis Graph** to start one. Right-click a
+card for **Open in editor** (opens the `.py` beside the canvas). Python's output and
+errors are in the **Analysis Graph** output panel. As with notebooks, hold **Shift**
+while dropping files from the Explorer onto the grid.
+
+**Anywhere else.** `analysis-graph open my_analysis.graph.json` serves the canvas on
+`127.0.0.1` and opens it in your browser.
+
+The tab and the notebook widget are the same canvas and write the same `.graph.json` and
+saved results, so you can switch between them. One graph file should be open in one
+place at a time, or the two will overwrite each other's layout.
+
+## In a notebook
 
 ```python
 import analysis_graph as ag
@@ -336,8 +372,26 @@ src/analysis_graph/
   links.py       Jupyter file-browser links and "show in Finder/Explorer" for files
   preview.py     small previews of results (text, HTML tables, PNG figures)
   widget.py      the anywidget: syncs the graph to the canvas and handles its actions
-  static/        the canvas itself: plain ES module + CSS, no build step
+  server.py      the canvas in its own tab: the same widget over a WebSocket, served on
+                 127.0.0.1 (`analysis-graph open`, and behind the JupyterLab/VS Code tabs)
+  jupyter_ext.py Jupyter server extension: one `server.py` process per open graph file,
+                 proxied through Jupyter so it shares its login and works remotely
+  labextension/  the built JupyterLab extension (source in jupyterlab-ext/)
+  static/        the canvas itself: plain ES module + CSS, no build step;
+                 tab.html/tab.js host it as a whole page
+jupyterlab-ext/  JupyterLab: opens *.graph.json in a tab that frames the canvas page
+vscode-extension/ VS Code: a custom editor for *.graph.json that does the same
 ```
+
+Rebuild the JupyterLab extension after changing `jupyterlab-ext/src/index.js`:
+
+```bash
+cd jupyterlab-ext && npm install
+node node_modules/@jupyterlab/builder/lib/build-labextension.js \
+  --core-path "$(python -c 'import jupyterlab, os; print(os.path.dirname(jupyterlab.__file__))')/staging" .
+```
+
+Package the VS Code extension with `cd vscode-extension && npx @vscode/vsce package`.
 
 ## Development
 
@@ -348,8 +402,8 @@ pytest
 
 ## Ideas for next steps
 
-* Edit a node's source from the canvas, and watch files for changes.
-* A dedicated VS Code custom editor for `.graph.json` files (the Python core is ready for it).
+* Watch files for changes and refresh cards automatically.
+* Drag `.py` files from JupyterLab's file browser onto the tab's grid.
 * Run long steps in the background (without blocking the kernel) and stream their progress.
 * Optionally run CPU-heavy pure-Python steps in separate processes.
 * Export a graph as a plain script or a linear notebook.
