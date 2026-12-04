@@ -218,11 +218,68 @@ class GraphWidget(anywidget.AnyWidget):
         self._push_structure()
         self._push_status()
 
+    def _msg_source(self, msg):
+        """Send a node's (or a workspace file's) Python source to the code viewer."""
+        node_id = msg.get("id")
+        if node_id:
+            node = self.graph.nodes[node_id]
+            file, label = node.file, node.label or node.id
+        else:
+            file = msg["file"]
+            if file not in self.graph.python_files():
+                raise GraphError(f"Not a Python file in the workspace: {file}")
+            label = None
+        path = self.graph.resolve(file)
+        try:
+            code = path.read_text(encoding="utf-8")
+        except OSError as exc:
+            raise GraphError(f"Could not read {file}: {exc}") from exc
+        self.send({
+            "type": "source",
+            "id": node_id,
+            "file": file,
+            "path": str(path),
+            "label": label,
+            "code": code,
+            "html": highlight_python(code),
+        })
+
     def _msg_save(self, msg):
         path = msg.get("path") or self.graph.path or "analysis.graph.json"
         saved = self.graph.save(path)
         self.graph_path = str(saved)
         self._notify(f"Saved {saved.name}")
+
+
+def highlight_python(code: str) -> list[str] | None:
+    """Syntax-highlight Python as one HTML string per line, or None without Pygments.
+
+    Pygments ships with IPython, so it is present in any Jupyter kernel. Each line is
+    closed on its own, so the viewer can put line numbers beside it.
+    """
+    try:
+        from pygments import lex
+        from pygments.lexers import PythonLexer
+        from pygments.token import STANDARD_TYPES
+    except ImportError:
+        return None
+    from html import escape
+
+    lines: list[str] = [""]
+    for ttype, value in lex(code, PythonLexer(stripnl=False, ensurenl=False)):
+        cls = ""
+        t = ttype
+        while t not in STANDARD_TYPES and t.parent is not None:
+            t = t.parent
+        cls = STANDARD_TYPES.get(t, "")
+        for i, part in enumerate(value.split("\n")):
+            if i:
+                lines.append("")
+            if part:
+                lines[-1] += f'<span class="{cls}">{escape(part)}</span>' if cls else escape(part)
+    if code.endswith("\n"):
+        lines.pop()
+    return lines
 
 
 def _param_repr(value: Any) -> str:

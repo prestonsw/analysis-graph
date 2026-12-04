@@ -45,6 +45,9 @@ The sidebar lists the `.py` files in the folder that holds the graph file.
 * **Run:** **Run all**, or ▶ on one node to run it plus everything it depends on.
   Nodes whose code, values and inputs haven't changed are skipped. **Re-run all** ignores
   that cache.
+* **Read the code:** click a node card (or its `</>` button), or click a file in the
+  sidebar, to open its source in a read-only panel with line numbers and syntax
+  highlighting. **Copy** copies it, ↻ re-reads it from disk, and × or Esc closes it.
 * **Move around:** drag the paper to pan, Ctrl/⌘ + scroll (or the − / + buttons) to zoom,
   **Fit** to frame everything. Double-click a node title to rename it.
 

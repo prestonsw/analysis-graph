@@ -40,3 +40,24 @@ def test_upload_and_errors_become_notices(tmp_path):
     assert w.notice["level"] == "error"
     send(w, type="connect", source="new", source_port="result", target="new", target_port="x")
     assert "itself" in w.notice["text"]
+
+
+def test_source_message_sends_code_to_viewer(tmp_path):
+    code = 'def run(n=2):\n    """Double it."""\n    return {"v": n * 2}  # <b>\n'
+    (tmp_path / "a.py").write_text(code)
+    w = GraphWidget(Graph(tmp_path))
+    sent = []
+    w.send = lambda content, buffers=None: sent.append(content)
+    send(w, type="add_file", file="a.py", x=0, y=0)
+
+    send(w, type="source", id="a")
+    msg = sent[-1]
+    assert msg["type"] == "source" and msg["id"] == "a" and msg["code"] == code
+    assert len(msg["html"]) == 3  # one highlighted line per source line
+    assert "&lt;b&gt;" in msg["html"][2] and "<b>" not in msg["html"][2]
+
+    send(w, type="source", file="a.py")
+    assert sent[-1]["file"] == "a.py" and sent[-1]["id"] is None
+
+    send(w, type="source", file="../outside.py")
+    assert w.notice["level"] == "error" and sent[-1]["file"] == "a.py"
