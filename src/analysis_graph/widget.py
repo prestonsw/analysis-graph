@@ -95,6 +95,15 @@ class GraphWidget(anywidget.AnyWidget):
             self._syncing = False
             self.graph.lock.release()
 
+    def _catch_up(self) -> None:
+        self._syncing = True
+        try:
+            self.graph.sync_from_disk()
+        except Exception:
+            traceback.print_exc()
+        finally:
+            self._syncing = False
+
     def close(self) -> None:
         self._stop_watch.set()
         super().close()
@@ -240,6 +249,9 @@ class GraphWidget(anywidget.AnyWidget):
             return
         try:
             with self.graph.lock:
+                # apply the edit on top of the latest graph file, so a change made outside
+                # the canvas a moment ago (a terminal, Claude) isn't lost by the autosave
+                self._catch_up()
                 handler(msg)
         except GraphError as exc:
             self._notify(str(exc), "error")

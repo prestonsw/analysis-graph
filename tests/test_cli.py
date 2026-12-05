@@ -313,3 +313,19 @@ def test_run_writes_progress_file_while_running(ws):
     proc.wait(timeout=20)
     assert seen and seen["running"] == ["slow"] and seen["pid"] == proc.pid
     assert not live.exists()
+
+
+def test_canvas_edit_right_after_terminal_change_keeps_both(ws):
+    """The canvas's autosave must not undo a change made outside it a moment earlier."""
+    build(ws)
+    w = canvas(ws / "a.graph.json", watch=False)  # no watcher: the change isn't picked up yet
+    write(ws / "steps" / "mean.py", "def run(values):\n    return {'mean': sum(values) / len(values)}\n")
+    ag("add", "a.graph.json", "steps/mean.py", "--in", "values=double.ys")
+    ag("set", "a.graph.json", "double", "factor=9")
+    w._on_frontend_msg(w, {"type": "move", "id": "load", "x": 777, "y": 5}, [])
+    data = json.loads((ws / "a.graph.json").read_text())
+    nodes = {n["id"]: n for n in data["nodes"]}
+    assert nodes["load"]["x"] == 777
+    assert "mean" in nodes and nodes["double"]["params"] == {"factor": 9}
+    assert any(e["target"] == "mean" for e in data["edges"])
+    assert "mean" in [n["id"] for n in w.nodes]

@@ -100,8 +100,10 @@ has it installed.
 
 ## The graph file
 
-`*.graph.json` is plain JSON, and editing it directly is fine (prefer the commands,
-which check port names and cycles):
+`*.graph.json` is plain JSON. **Use the commands above to change it** (`add`, `connect`,
+`set`, `remove`, ...): they check file, input and output names and cycles, and place new
+cards so they don't overlap. Hand-editing works too, and an open canvas picks it up, but a
+typo in a port name only shows up later as a broken wire. This is the format:
 
 ```json
 {
