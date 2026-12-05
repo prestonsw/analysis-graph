@@ -1,6 +1,7 @@
 """The canvas in its own tab: the local server, and the JupyterLab sessions behind it."""
 
 import asyncio
+import os
 import json
 import textwrap
 
@@ -113,3 +114,51 @@ def test_jupyter_sessions_stay_inside_root(tmp_path):
         s.resolve("../outside.graph.json")
     with pytest.raises(HTTPError):
         s.resolve("notes.txt")
+
+
+def test_tab_follows_command_line_work(workspace):
+    """Steps added and run with ``analysis-graph`` show up in an open tab on their own."""
+    from analysis_graph.cli import main
+
+    def ag(*args):
+        with pytest.raises(SystemExit) as exc:
+            main([*args])
+        assert not exc.value.code
+
+    async def go():
+        server = TabServer(workspace / "a.graph.json", token="secret")
+        await server.start()
+        server.canvas._stop_watch.set()  # use a fast watcher for the test
+        import threading
+        server.canvas._stop_watch = threading.Event()
+        threading.Thread(target=server.canvas._watch, args=(0.05,), daemon=True).start()
+        ws = await websocket_connect(f"ws://127.0.0.1:{server.port}/ws?token=secret")
+        await ws.read_message()
+
+        cwd = os.getcwd()
+        os.chdir(workspace)
+        try:
+            ag("add", "a.graph.json", "make.py")
+            ag("add", "a.graph.json", "total.py", "--in", "values=make.values")
+        finally:
+            os.chdir(cwd)
+        msg = await recv_until(ws, lambda m: m["type"] == "state"
+                               and len(m["state"].get("nodes", [])) == 2)
+        assert [n["id"] for n in msg["state"]["nodes"]] == ["make", "total"]
+        await recv_until(ws, lambda m: m["type"] == "state" and len(m["state"].get("edges", [])) == 1)
+
+        os.chdir(workspace)
+        try:
+            ag("run", "a.graph.json")
+        finally:
+            os.chdir(cwd)
+        await recv_until(ws, lambda m: (
+            (m["type"] == "custom" and m["content"].get("type") == "status"
+             and m["content"]["nodes"].get("total", {}).get("state") == "done")
+            or (m["type"] == "state" and m["state"].get("status", {}).get("total", {}).get("state") == "done")))
+        assert server.graph.output("total.total") == 3
+        server.canvas._stop_watch.set()
+        ws.close()
+        server.executor.shutdown(wait=True)
+
+    asyncio.run(go())

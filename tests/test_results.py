@@ -67,11 +67,17 @@ def test_edited_file_loads_as_stale_and_reruns(ws):
     assert json.loads((ws / "a.results" / "total" / "result.json").read_text()) == 9
 
 
-def test_error_and_remove_clear_results(ws):
+def test_error_is_kept_and_remove_clears_results(ws):
     g = build(ws).run()
-    write(ws / "total.py", "def run(values):\n    raise ValueError('boom')\n")
+    write(ws / "total.py", "def run(values):\n    print('about to fail')\n    raise ValueError('boom')\n")
     g.run()
-    assert not (ws / "a.results" / "total").exists()
+    meta = json.loads((ws / "a.results" / "total" / "meta.json").read_text())
+    assert "ValueError: boom" in meta["error"] and meta["outputs"] == {}
+    assert not (ws / "a.results" / "total" / "result.json").exists()
+    # reopening shows the failure and what it printed, without running anything
+    g2 = Graph.load(ws / "a.graph.json")
+    assert g2["total"].state == "error" and "boom" in g2["total"].error
+    assert g2["total"].stdout == "about to fail\n"
     g.remove("double")
     assert not (ws / "a.results" / "double").exists()
 

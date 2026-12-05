@@ -139,7 +139,8 @@ installed), PNG + pickle for matplotlib figures, and pickle for anything else.
 When you reopen the graph, saved results are loaded back. Steps whose code, values and
 inputs haven't changed show as done and are skipped by the next run. Steps that did change
 load as stale: their old outputs are still readable, and the next run recomputes them.
-A step that errors, or a node you delete, has its folder removed.
+A step that errors keeps only its error and printed output (`meta.json` has an `error`
+field), so it reopens showing why it failed. A node you delete has its folder removed.
 
 Outputs that can't be saved (a lambda, or an instance of a class defined inside the step
 file) stay in memory only, and a note is added to the step's printed output. That step
@@ -349,6 +350,36 @@ g.connect("load.df", "clean.df")
 g.save("pipeline.graph.json")
 ```
 
+## From the terminal, and with Claude
+
+The `analysis-graph` command builds, runs and inspects a graph without the canvas. It reads
+and writes the same `.graph.json` file and `.results/` folder, and an open canvas (tab or
+notebook) checks them every second, so steps added or run from a terminal appear on it as
+they happen: new cards, running steps pulsing, then their results.
+
+```bash
+analysis-graph new    sales.graph.json
+analysis-graph spec   steps/clean.py                      # the inputs/outputs it would have
+analysis-graph add    sales.graph.json steps/load.py --set path='"data/sales.csv"'
+analysis-graph add    sales.graph.json steps/clean.py --in df=load.df
+analysis-graph run    sales.graph.json                    # or: run sales.graph.json clean
+analysis-graph show   sales.graph.json                    # steps, wiring, values, state
+analysis-graph output sales.graph.json clean.df           # a saved result, readable
+```
+
+Also `connect`, `disconnect`, `set`, `remove`, `skip`/`unskip`, `move`, `run --force`, and
+`--json` on `show` and `run`. `run` prints what each step printed, a traceback for any step
+that fails, and exits non-zero if one did. A failed step's error is saved with its results
+too, so a canvas opened later (or `show`) says why it failed.
+
+**Letting Claude do the analysis.** `analysis-graph guide` prints a short guide to the
+graph format, how steps declare inputs and outputs, these commands, and saved results,
+written so Claude (or a new teammate) can work with a graph straight away.
+`analysis-graph init-claude` puts that guide in the folder's `CLAUDE.md` (adding to one
+that's there, or updating its earlier copy), so Claude Code reads it when it starts in that
+folder. Ask Claude for an analysis with the canvas open and you can watch it build the
+graph step by step, then click any card to read its code and results.
+
 ## Example
 
 `examples/demo.ipynb` opens `examples/demo.graph.json`: a simulated signal that branches
@@ -364,6 +395,8 @@ jupyter lab examples/demo.ipynb
 
 ```
 src/analysis_graph/
+  cli.py         the `analysis-graph` command (show, add, connect, run, output, guide, ...)
+  guide.md       how graphs work, for Claude: `analysis-graph guide` / `init-claude`
   spec.py        reads a file's inputs/outputs with `ast` (no code is run)
   graph.py       nodes, edges, cycle checks, cached parallel execution, save/load
   snowflake_session.py

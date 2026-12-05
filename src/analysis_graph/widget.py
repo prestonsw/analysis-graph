@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import threading
 import traceback
 from pathlib import Path
 from typing import Any
@@ -37,10 +38,12 @@ class GraphWidget(anywidget.AnyWidget):
     #: what "automatic" works out to on this machine, shown in the toolbar
     auto_workers = traitlets.Int(1).tag(sync=True)
 
-    def __init__(self, graph: Graph | None = None, autosave: bool = True, height: int = 620, **kwargs):
+    def __init__(self, graph: Graph | None = None, autosave: bool = True, height: int = 620,
+                 watch: bool | float = True, **kwargs):
         super().__init__(height=height, **kwargs)
         self.graph = graph or Graph(".")
         self.autosave = autosave
+        self._syncing = False
         self._notice_seq = 0
         self._preview_cache: dict[str, tuple] = {}  # node id -> (result key, previews)
         try:
@@ -57,6 +60,44 @@ class GraphWidget(anywidget.AnyWidget):
         self._push_structure()
         self._push_status()
         self.files = self.graph.python_files()
+        self._stop_watch = threading.Event()
+        if watch:
+            interval = 1.0 if watch is True else float(watch)
+            threading.Thread(target=self._watch, args=(interval,), daemon=True,
+                             name="analysis-graph-watch").start()
+
+    # ------------------------------------------- changes from other processes
+    def _watch(self, interval: float) -> None:
+        """Show work done elsewhere, e.g. ``analysis-graph run`` or an edit to the graph
+        file from a terminal or by Claude: check the files on disk every ``interval`` s."""
+        ticks = 0
+        while not self._stop_watch.wait(interval):
+            ticks += 1
+            try:
+                self.sync_from_disk(files=ticks % 3 == 0)
+            except Exception:
+                traceback.print_exc()
+
+    def sync_from_disk(self, files: bool = True) -> bool:
+        """Pick up changes made by another process now. Skipped (False) while a run or an
+        edit from the canvas is in progress; the next check catches up."""
+        if not self.graph.lock.acquire(blocking=False):
+            return False
+        try:
+            self._syncing = True
+            changed = self.graph.sync_from_disk()
+            if files:
+                found = self.graph.python_files()
+                if found != self.files:
+                    self.files = found
+            return changed
+        finally:
+            self._syncing = False
+            self.graph.lock.release()
+
+    def close(self) -> None:
+        self._stop_watch.set()
+        super().close()
 
     # ----------------------------------------------------------- python API
     def run(self, *targets: str, force: bool = False, skip=()) -> Graph:
@@ -100,9 +141,13 @@ class GraphWidget(anywidget.AnyWidget):
 
     def _node_status(self, node_id: str) -> dict:
         n = self.graph.nodes[node_id]
+        ext = self.graph.external
+        state = n.state
+        if node_id in ext["running"] and state != "running":
+            state = "running"  # running in another process (``analysis-graph run``)
         return {
-            "state": n.state,
-            "queued": self.graph.is_queued(node_id),
+            "state": state,
+            "queued": self.graph.is_queued(node_id) or node_id in ext["queued"],
             # skipped (saved on the node, or just for the run in progress), and whether it
             # has a result the steps below it can use
             "skipped": self.graph.is_skipped(node_id),
@@ -176,6 +221,8 @@ class GraphWidget(anywidget.AnyWidget):
         self._autosave()
 
     def _autosave(self) -> None:
+        if self._syncing:  # the change came from the file itself
+            return
         if self.autosave and self.graph.path:
             try:
                 self.graph.save()
@@ -192,7 +239,8 @@ class GraphWidget(anywidget.AnyWidget):
         if handler is None:
             return
         try:
-            handler(msg)
+            with self.graph.lock:
+                handler(msg)
         except GraphError as exc:
             self._notify(str(exc), "error")
         except Exception as exc:  # keep the canvas alive on unexpected errors

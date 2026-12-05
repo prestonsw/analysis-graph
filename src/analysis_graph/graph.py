@@ -107,6 +107,18 @@ class Graph:
         self._snowflake: _sf.Snowflake | None = None
         if snowflake is not None:
             self.configure_snowflake(snowflake)
+        #: held while running or changing the graph, so a canvas can pick up changes made
+        #: by another process (see :meth:`sync_from_disk`) without stepping on a run
+        self.lock = threading.RLock()
+        self._saved_text: str | None = None  # the graph file as this object last wrote/read it
+        self._file_stats: dict[str, tuple] = {}  # node id -> (mtime, size) of its .py file
+        self._meta_stats: dict[str, tuple] = {}  # node id -> (mtime, size) of its meta.json
+        #: steps another process (``analysis-graph run``) is running or has queued right now
+        self.external: dict[str, set[str]] = {"running": set(), "queued": set()}
+        self._live_stat: tuple | None = None
+        #: write ``.run.json`` in the results folder while running, so an open canvas can
+        #: show which steps are running (the command-line ``run`` turns this on)
+        self.publish_progress = False
 
     # -------------------------------------------------------------- snowflake
     @property
@@ -346,6 +358,10 @@ class Graph:
         none), and what feeds only them isn't run either. A target named directly runs
         even if it is marked as skipped.
         """
+        with self.lock:
+            return self._run(targets, force, max_workers, skip)
+
+    def _run(self, targets, force, max_workers, skip) -> "Graph":
         skip = {skip} if isinstance(skip, str) else set(skip)
         for nid in skip:
             if nid not in self.nodes:
@@ -364,10 +380,13 @@ class Graph:
         self._run_skip = skip - set(targets)
         # with a target named, the steps it overrides are run even if marked skipped
         self._run_unskip = {t for t in targets if self.nodes[t].skip}
+        progress = _Progress(self) if self.publish_progress and self.save_results else None
         try:
             with _run_environment(self.workspace, dirs):
                 self._schedule(order, force, workers, skipping)
         finally:
+            if progress is not None:
+                progress.close()
             self._run_skip, self._run_unskip = set(), set()
             for nid in skip:
                 if nid in self.nodes:
@@ -574,7 +593,10 @@ class Graph:
         if state != "done":
             node.outputs = {}
             node.cache_key = None
-            self._forget_results(node.id)
+            if state == "error":
+                self._store_error(node)
+            else:
+                self._forget_results(node.id)
         elif start is not None:  # freshly computed (not a cache hit)
             self._store_results(node)
         self._emit(node.id)
@@ -625,12 +647,25 @@ class Graph:
         if skipped:
             node.stdout += (f"\n[analysis-graph] kept in memory only (could not be saved): "
                             f"{', '.join(skipped)}\n")
+        self._meta_stats[node.id] = _stat(folder / _results.META)
+
+    def _store_error(self, node: Node) -> None:
+        """Save a failed step's error and printed output, so a canvas or a later
+        ``analysis-graph show`` can say why it failed."""
+        folder = self.results_folder(node.id)
+        if not self.save_results or folder is None:
+            return
+        with contextlib.suppress(OSError):
+            _results.write_error(folder, node.id, node.file, node.error or "", node.stdout,
+                                 node.duration)
+            self._meta_stats[node.id] = _stat(folder / _results.META)
 
     def _forget_results(self, node_id: str) -> None:
         folder = self.results_folder(node_id)
         if self.save_results and folder is not None:
             with contextlib.suppress(OSError):
                 _results.remove_node(folder)
+            self._meta_stats.pop(node_id, None)
 
     def load_results(self) -> list[str]:
         """Reload saved outputs from ``results_dir``.
@@ -648,25 +683,206 @@ class Graph:
         except GraphError:
             return []
         for nid in order:
+            if self._restore(nid) == "done":
+                restored.append(nid)
+        self._emit(None)
+        return restored
+
+    def _restore(self, nid: str) -> str | None:
+        """Load one node's saved result from disk; returns the state it ends up in, or None
+        if nothing usable was saved."""
+        node = self.nodes[nid]
+        folder = self.results_folder(nid)
+        if folder is None:
+            return None
+        self._meta_stats[nid] = _stat(folder / _results.META)
+        meta = _results.read_meta(folder)
+        if meta is None:
+            return None
+        if meta.get("error") is not None:
+            node.outputs, node.cache_key = {}, None
+            node.state, node.error = "error", meta["error"]
+            node.stdout = _results.read_stdout(folder)
+            node.duration = meta.get("duration")
+            return "error"
+        loaded = _results.read_node(folder, meta)
+        if loaded is None:
+            return None
+        node.outputs, node.stdout = loaded
+        node.duration = meta.get("duration")
+        node.cache_key = meta.get("cache_key")
+        node.error = None
+        _, key, problem = self._prepare(nid)
+        if problem is None and key == node.cache_key and set(node.outputs) >= set(node.spec.outputs):
+            node.state = "done"
+        else:
+            node.state = "stale"
+        return node.state
+
+    # ------------------------------------------------------ other processes
+    def sync_from_disk(self) -> bool:
+        """Pick up what another process changed: the graph file, the steps' ``.py`` files,
+        and saved results (from ``analysis-graph run``, say). Returns True if anything changed.
+
+        An open canvas calls this every second, so work done from the command line (by you,
+        a script, or Claude) shows up on it.
+        """
+        with self.lock:
+            changed = self._sync_graph_file()
+            changed = self._sync_node_files() or changed
+            changed = self._sync_results() or changed
+            changed = self._sync_progress() or changed
+            if changed:
+                self._emit(None)
+            return changed
+
+    def _sync_graph_file(self) -> bool:
+        if self.path is None:
+            return False
+        try:
+            text = self.path.read_text(encoding="utf-8")
+        except OSError:
+            return False
+        if text == self._saved_text or not text.strip():
+            return False
+        try:
+            data = json.loads(text)
+        except ValueError:
+            return False  # half-written: try again next time
+        self._apply(data, self.path)
+        self._saved_text = text
+        return True
+
+    def _apply(self, data: dict, path: Path) -> None:
+        """Make this graph match ``data`` (a parsed graph file), keeping the results of steps
+        whose file, values and inputs are unchanged."""
+        self.max_workers = data.get("max_workers")
+        with contextlib.suppress(Exception):
+            self.configure_snowflake(data.get("snowflake") or {})
+        old_nodes, old_edges = self.nodes, set(self.edges)
+        nodes: dict[str, Node] = {}
+        dirty: set[str] = set()
+        for n in data.get("nodes", []):
+            file = self.relpath((path.parent / n["file"]).resolve())
+            node = old_nodes.get(n["id"])
+            if node is None or node.file != file:
+                node = Node(id=n["id"], file=file)
+                dirty.add(node.id)
+            elif (n.get("params") or {}) != node.params:
+                dirty.add(node.id)
+            node.x, node.y = n.get("x", 0), n.get("y", 0)
+            node.label = n.get("label")
+            node.params = dict(n.get("params") or {})
+            node.skip = bool(n.get("skip", False))
+            nodes[node.id] = node
+        edges = [Edge(e["source"], e["source_port"], e["target"], e["target_port"])
+                 for e in data.get("edges", [])]
+        dirty |= {e.target for e in old_edges.symmetric_difference(edges)}
+        self.nodes = nodes
+        self.edges = [e for e in edges if e.source in nodes and e.target in nodes]
+        for nid in [n for n in nodes if n not in old_nodes or old_nodes[n] is not nodes[n]]:
+            self.refresh(nid)
+            self._file_stats[nid] = _stat(self.resolve(nodes[nid].file))
+        for nid in dirty & set(nodes):
+            self._mark_stale(nid)
+        for nid in [n for n in self._meta_stats if n not in nodes]:
+            self._meta_stats.pop(nid, None)
+        # new steps may already have results on disk (e.g. the graph was copied)
+        try:
+            order = self.topological_order()
+        except GraphError:
+            return
+        for nid in order:
+            if nid not in old_nodes and nodes[nid].state == "idle":
+                self._restore(nid)
+
+    def _sync_node_files(self) -> bool:
+        changed = False
+        for nid, node in self.nodes.items():
+            st = _stat(self.resolve(node.file))
+            if self._file_stats.get(nid) == st:
+                continue
+            first = nid not in self._file_stats
+            self._file_stats[nid] = st
+            if first:
+                continue
+            before = (node.spec.inputs, node.spec.outputs, node.spec.error, node.spec.doc)
+            self.refresh(nid)
+            if node.state == "done":
+                _, key, problem = self._prepare(nid)
+                if problem is not None or key != node.cache_key:
+                    self._mark_stale(nid)
+                    changed = True
+            if before != (node.spec.inputs, node.spec.outputs, node.spec.error, node.spec.doc):
+                changed = True
+        return changed
+
+    def _sync_results(self) -> bool:
+        if not self.save_results or self.results_dir is None:
+            return False
+        moved = [nid for nid in self.nodes
+                 if _stat(self.results_folder(nid) / _results.META) != self._meta_stats.get(nid)]
+        if not moved:
+            return False
+        try:
+            order = self.topological_order(set(moved))
+        except GraphError:
+            return False
+        for nid in order:
             node = self.nodes[nid]
             folder = self.results_folder(nid)
             meta = _results.read_meta(folder)
-            if meta is None:
+            if meta is None:  # removed by another process: keep what we have
+                self._meta_stats[nid] = _stat(folder / _results.META)
                 continue
-            loaded = _results.read_node(folder, meta)
-            if loaded is None:
-                continue
-            node.outputs, node.stdout = loaded
-            node.duration = meta.get("duration")
-            node.cache_key = meta.get("cache_key")
-            _, key, problem = self._prepare(nid)
-            if problem is None and key == node.cache_key and set(node.outputs) >= set(node.spec.outputs):
-                node.state = "done"
-                restored.append(nid)
-            else:
-                node.state = "stale"
-        self._emit(None)
-        return restored
+            if meta.get("error") is None and node.state == "done" \
+                    and meta.get("cache_key") == node.cache_key:
+                self._meta_stats[nid] = _stat(folder / _results.META)
+                continue  # our own result
+            old_key = node.cache_key
+            state = self._restore(nid)
+            if state is not None and node.cache_key != old_key:
+                for d in self.descendants(nid):
+                    if self.nodes[d].state == "done":
+                        self.nodes[d].state = "stale"
+        # a child restored before its parent's new key arrived: settle it again
+        for nid in self.topological_order():
+            node = self.nodes[nid]
+            if node.state == "stale" and node.cache_key and self.has_result(nid):
+                _, key, problem = self._prepare(nid)
+                if problem is None and key == node.cache_key:
+                    node.state = "done"
+        return True
+
+    def _sync_progress(self) -> bool:
+        live = self.results_dir / _results.LIVE if self.results_dir else None
+        st = _stat(live) if live else None
+        if st == self._live_stat:
+            # the run may have died without cleaning up
+            if self.external["running"] or self.external["queued"]:
+                pid = self._live_pid
+                if pid and not _pid_alive(pid):
+                    self.external = {"running": set(), "queued": set()}
+                    return True
+            return False
+        self._live_stat = st
+        info = None
+        if st is not None:
+            with contextlib.suppress(OSError, ValueError):
+                info = json.loads(live.read_text(encoding="utf-8"))
+        if not isinstance(info, dict) or info.get("pid") == os.getpid() \
+                or not _pid_alive(info.get("pid")):
+            new = {"running": set(), "queued": set()}
+            self._live_pid = None
+        else:
+            new = {"running": set(info.get("running", [])), "queued": set(info.get("queued", []))}
+            self._live_pid = info.get("pid")
+        if new == self.external:
+            return False
+        self.external = new
+        return True
+
+    _live_pid: int | None = None
 
     # --------------------------------------------------------- persistence
     def to_dict(self) -> dict:
@@ -691,7 +907,10 @@ class Graph:
                 n["file"] = os.path.relpath(p, target.parent).replace(os.sep, "/")
             except ValueError:
                 n["file"] = p.as_posix()
-        target.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+        text = json.dumps(data, indent=2) + "\n"
+        target.write_text(text, encoding="utf-8")
+        if target == self.path or self.path is None:
+            self._saved_text = text
         old_results = self.results_dir
         self.path = target
         if self.results_dir != old_results:  # "save as": bring finished results along
@@ -705,7 +924,8 @@ class Graph:
              save_results: bool = True, snowflake: str | dict | None = None) -> "Graph":
         """Open a ``.graph.json`` file, restoring saved results unless ``save_results=False``."""
         path = Path(path).resolve()
-        data = json.loads(path.read_text(encoding="utf-8"))
+        text = path.read_text(encoding="utf-8")
+        data = json.loads(text)
         g = cls(workspace or path.parent, path=path, save_results=save_results,
                 max_workers=data.get("max_workers"), snowflake=data.get("snowflake"))
         if snowflake is not None:
@@ -718,7 +938,9 @@ class Graph:
             g.nodes[node.id] = node
         for e in data.get("edges", []):
             g.edges.append(Edge(e["source"], e["source_port"], e["target"], e["target_port"]))
+        g._saved_text = text
         g.refresh()
+        g._file_stats = {nid: _stat(g.resolve(n.file)) for nid, n in g.nodes.items()}
         if save_results:
             g.load_results()
         return g
@@ -761,6 +983,59 @@ class Graph:
 
     def __repr__(self) -> str:
         return f"<Graph {len(self.nodes)} nodes, {len(self.edges)} edges, workspace={self.workspace}>"
+
+
+def _stat(path: Path) -> tuple | None:
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    return (st.st_mtime_ns, st.st_size)
+
+
+def _pid_alive(pid: Any) -> bool:
+    if not isinstance(pid, int) or pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:  # exists, but not ours (or Windows quirks): assume alive
+        return True
+    return True
+
+
+class _Progress:
+    """Keeps ``<results>/.run.json`` up to date with the steps running and waiting, so a
+    canvas open in another process can show them as running."""
+
+    def __init__(self, graph: "Graph"):
+        self.graph = graph
+        self.path = graph.results_dir / _results.LIVE
+        self.last = None
+        graph.on_change(self.update)
+        self.update(None)
+
+    def update(self, _node_id) -> None:
+        g = self.graph
+        state = (sorted(n for n, node in g.nodes.items() if node.state == "running"),
+                 sorted(g._queued))
+        if state == self.last:
+            return
+        self.last = state
+        data = {"pid": os.getpid(), "running": state[0], "queued": state[1],
+                "updated": time.time()}
+        with contextlib.suppress(OSError):
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self.path.with_name(self.path.name + f".{os.getpid()}.tmp")
+            tmp.write_text(json.dumps(data), encoding="utf-8")
+            tmp.replace(self.path)
+
+    def close(self) -> None:
+        with contextlib.suppress(ValueError):
+            self.graph._listeners.remove(self.update)
+        with contextlib.suppress(OSError):
+            self.path.unlink()
 
 
 @dataclass

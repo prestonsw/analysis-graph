@@ -20,7 +20,7 @@ __version__ = "0.1.0"
 
 def canvas(path: str | Path = "analysis.graph.json", workspace: str | Path | None = None,
            autosave: bool = True, height: int = 620, save_results: bool = True,
-           snowflake: str | dict | None = None):
+           snowflake: str | dict | None = None, watch: bool | float = True):
     """Open (or create) a graph file and return its canvas widget.
 
     ``workspace`` is the folder whose ``.py`` files are offered in the sidebar and where
@@ -34,6 +34,10 @@ def canvas(path: str | Path = "analysis.graph.json", workspace: str | Path | Non
     of a connection in ``connections.toml``, or a dict of non-secret settings such as
     ``{"connection_name": "analytics", "warehouse": "ANALYTICS_WH"}``. It is saved in the
     graph file. Without it, the default connection from ``connections.toml`` is used.
+
+    With ``watch`` (the default), the canvas checks the files on disk every second and
+    shows changes made elsewhere: steps added or run with the ``analysis-graph`` command
+    (by you, a script or Claude), or edits to the graph file or the steps' code.
     """
     from .widget import GraphWidget
 
@@ -44,7 +48,7 @@ def canvas(path: str | Path = "analysis.graph.json", workspace: str | Path | Non
     else:
         graph = Graph(workspace or path.parent, path=path, save_results=save_results,
                       snowflake=snowflake)
-    return GraphWidget(graph, autosave=autosave, height=height)
+    return GraphWidget(graph, autosave=autosave, height=height, watch=watch)
 
 
 def snowflake() -> Snowflake:

@@ -27,6 +27,8 @@ from pathlib import Path
 from typing import Any
 
 META = "meta.json"
+#: written by ``analysis-graph run`` while it runs: which steps are running and waiting
+LIVE = ".run.json"
 RESULTS_VERSION = 1
 
 
@@ -73,6 +75,31 @@ def write_node(folder: Path, node_id: str, file: str, cache_key: str, outputs: d
     remove_node(folder)
     tmp.replace(folder)
     return skipped
+
+
+def write_error(folder: Path, node_id: str, file: str, error: str, stdout: str,
+                duration: float | None) -> None:
+    """Record that a step failed: its error and what it printed, with no outputs."""
+    tmp = folder.with_name(folder.name + ".tmp")
+    if tmp.exists():
+        shutil.rmtree(tmp)
+    tmp.mkdir(parents=True)
+    if stdout:
+        (tmp / "stdout.txt").write_text(stdout, encoding="utf-8")
+    meta = {"version": RESULTS_VERSION, "node": node_id, "file": file, "cache_key": None,
+            "finished_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "duration": duration,
+            "error": error, "outputs": {}}
+    (tmp / META).write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
+    remove_node(folder)
+    tmp.replace(folder)
+
+
+def read_stdout(folder: Path) -> str:
+    f = folder / "stdout.txt"
+    try:
+        return f.read_text(encoding="utf-8")
+    except OSError:
+        return ""
 
 
 def remove_node(folder: Path) -> None:
