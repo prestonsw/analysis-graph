@@ -93,6 +93,9 @@ function render({ model, el }) {
     });
   }
   const ro = new ResizeObserver(() => scheduleLayout());
+  // Card status. Python sends the whole thing when cards are added or removed (change:status),
+  // and otherwise only the cards that changed (a "status" message), so it is kept here.
+  let status = model.get("status") || {};
   const outputsOpen = new Map(); // node id -> bool, set when the user toggles a node's outputs
 
   // ------------------------------------------------------------ skeleton
@@ -383,7 +386,6 @@ function render({ model, el }) {
 
   function renderNodes() {
     const nodes = model.get("nodes");
-    const status = model.get("status");
     trackRunning(status);
     const connected = connectedInputs();
     const seen = new Set();
@@ -392,8 +394,10 @@ function render({ model, el }) {
       const { x, y, ...rest } = n;
       const portsConn = n.inputs.map((p) => connected.has(`${n.id}.${p.name}`));
       const isLeaf = !model.get("edges").some((e) => e.source === n.id);
-      const sig = JSON.stringify([rest, status[n.id], portsConn, isLeaf]);
       let entry = nodeEls.get(n.id);
+      const st = status[n.id];
+      const stSig = entry && entry.st === st ? entry.stSig : JSON.stringify(st ?? null);
+      const sig = JSON.stringify([rest, portsConn, isLeaf]) + stSig;
       if (!entry || entry.sig !== sig) {
         const card = buildNode(n, status[n.id], connected);
         if (entry) { ro.unobserve(entry.el); entry.el.replaceWith(card); } else world.append(card);
@@ -401,6 +405,7 @@ function render({ model, el }) {
         entry = { el: card, sig };
         nodeEls.set(n.id, entry);
       }
+      entry.st = st; entry.stSig = stSig;
       if (!(drag && drag.kind === "node" && drag.id === n.id)) {
         entry.el.style.left = `${x}px`;
         entry.el.style.top = `${y}px`;
@@ -429,9 +434,22 @@ function render({ model, el }) {
     return `M ${a.x} ${a.y} C ${a.x + dx} ${a.y}, ${b.x - dx} ${b.y}, ${b.x} ${b.y}`;
   }
 
+  const edgeEls = new Map(); // edge id -> [path, hit], so a drag can update only its own wires
+  // While a card is dragged, only the wires touching it move: update those in place.
+  function moveEdgesOf(id) {
+    for (const e of model.get("edges")) {
+      if (e.source !== id && e.target !== id) continue;
+      const els = edgeEls.get(e.id);
+      const a = handlePos(e.source, e.source_port, "out"), b = handlePos(e.target, e.target_port, "in");
+      if (!els || !a || !b) continue;
+      const d = curve(a, b);
+      els[0].setAttribute("d", d); els[1].setAttribute("d", d);
+    }
+  }
+
   function drawEdges() {
     edgeLayer.replaceChildren();
-    const status = model.get("status");
+    edgeEls.clear();
     for (const e of model.get("edges")) {
       const a = handlePos(e.source, e.source_port, "out");
       const b = handlePos(e.target, e.target_port, "in");
@@ -445,6 +463,7 @@ function render({ model, el }) {
       const title = s("title"); title.textContent = `${e.source}.${e.source_port} → ${e.target}.${e.target_port} (double-click or Delete to remove)`;
       hit.append(title);
       edgeLayer.append(path, hit);
+      edgeEls.set(e.id, [path, hit]);
     }
     if (drag && drag.kind === "wire" && drag.to) {
       edgeLayer.append(s("path", { d: drag.reverse ? curve(drag.to, drag.from) : curve(drag.from, drag.to), class: "ag-edge ag-edge-temp" }));
@@ -507,7 +526,7 @@ function render({ model, el }) {
       drag.moved = true;
       const ne = nodeEls.get(drag.id)?.el;
       if (ne) { ne.style.left = `${drag.x}px`; ne.style.top = `${drag.y}px`; }
-      drawEdges();
+      moveEdgesOf(drag.id);
     } else if (drag.kind === "wire") {
       drag.to = toWorld(e.clientX, e.clientY);
       for (const el of root.querySelectorAll(".ag-handle.ag-target")) el.classList.remove("ag-target");
@@ -691,7 +710,7 @@ function render({ model, el }) {
   // Keep a plot in the panel current when its node re-runs.
   function refreshViewedImage() {
     if (!viewing?.port || !codePanel.classList.contains("ag-open")) return;
-    const st = model.get("status")[viewing.id];
+    const st = status[viewing.id];
     if (st?.state === "done" && st.files?.[viewing.port]?.version !== viewingVersion) requestSource(viewing);
   }
 
@@ -866,10 +885,13 @@ function render({ model, el }) {
   document.addEventListener("keydown", onEsc, true);
 
   const onCustom = (msg) => {
-    if (msg?.type === "source") { onSourceSaved(msg); showSource(msg); }
+    if (msg?.type === "status") {
+      status = msg.replace ? { ...msg.nodes } : { ...status, ...msg.nodes };
+      renderNodes(); refreshViewedImage();
+    } else if (msg?.type === "source") { onSourceSaved(msg); showSource(msg); }
     else if (msg?.type === "image") showImage(msg);
   };
-  codeFile.addEventListener("contextmenu", (e) => { if (viewing && (!viewing.port || model.get("status")[viewing.id]?.files?.[viewing.port])) showMenu(e, viewing); });
+  codeFile.addEventListener("contextmenu", (e) => { if (viewing && (!viewing.port || status[viewing.id]?.files?.[viewing.port])) showMenu(e, viewing); });
 
   // ------------------------------------------------------------ right-click menu
   // Find a file on disk: in the Jupyter file browser, in the computer's file manager, or copy its path.
@@ -878,7 +900,7 @@ function render({ model, el }) {
 
   function targetFile(target) {
     if (target.port) {
-      const f = model.get("status")[target.id]?.files?.[target.port];
+      const f = status[target.id]?.files?.[target.port];
       return f ? { file: f.file, image: f.image, version: f.version } : null;
     }
     if (target.id) {
@@ -1004,7 +1026,7 @@ function render({ model, el }) {
       if (viewing?.id && !model.get("nodes").some((n) => n.id === viewing.id)) closeCode(); // node removed
     },
     "change:edges": () => renderNodes(),
-    "change:status": () => { renderNodes(); refreshViewedImage(); },
+    "change:status": () => { status = model.get("status") || {}; renderNodes(); refreshViewedImage(); },
     "change:files": () => renderFiles(),
     "change:height": sizeRoot,
     "change:graph_path": showPath,
@@ -1021,6 +1043,7 @@ function render({ model, el }) {
   if (document.fonts?.ready) document.fonts.ready.then(scheduleLayout);
 
   renderWorkers();
+  model.send({ type: "status_sync" }); // catch up on card status sent before this view opened
 
   return () => {
     clearInterval(tick);

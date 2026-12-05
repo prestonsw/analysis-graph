@@ -80,13 +80,14 @@ def test_tab_server_round_trip(workspace):
                       "target": "total", "target_port": "values"})
         await custom({"type": "set_param", "id": "make", "name": "n", "value": "5"})
         await custom({"type": "run"})
-        await recv_until(ws, lambda m: m["type"] == "state"
-                         and m["state"].get("status", {}).get("total", {}).get("state") == "done")
+        # a card's status change reaches the tab on its own, not as the whole status
+        await recv_until(ws, lambda m: m["type"] == "custom" and m["content"].get("type") == "status"
+                         and m["content"]["nodes"].get("total", {}).get("state") == "done")
         assert server.graph.output("total.total") == 10
 
         # widget.send() reaches the tab as a custom message
         await custom({"type": "source", "id": "total"})
-        src = await recv_until(ws, lambda m: m["type"] == "custom")
+        src = await recv_until(ws, lambda m: m["type"] == "custom" and m["content"].get("type") == "source")
         assert src["content"]["type"] == "source" and "sum(values)" in src["content"]["code"]
 
         # synced settings set from the tab reach Python and the saved file

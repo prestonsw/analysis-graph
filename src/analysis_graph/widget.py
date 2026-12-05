@@ -42,6 +42,7 @@ class GraphWidget(anywidget.AnyWidget):
         self.graph = graph or Graph(".")
         self.autosave = autosave
         self._notice_seq = 0
+        self._preview_cache: dict[str, tuple] = {}  # node id -> (result key, previews)
         try:
             self.jupyter_roots = links.jupyter_roots(self.graph.workspace, links.jupyter_servers())
         except Exception:
@@ -109,7 +110,7 @@ class GraphWidget(anywidget.AnyWidget):
             "error": n.error,
             "stdout": n.stdout[-4000:],
             "duration": n.duration,
-            "previews": ({k: preview(v) for k, v in n.outputs.items()}
+            "previews": (self._previews(node_id)
                          if n.state == "done" or (n.skip and self.graph.has_result(node_id)) else {}),
             "files": self._output_files(node_id),
         }
@@ -125,12 +126,41 @@ class GraphWidget(anywidget.AnyWidget):
                              "image": path.suffix.lower() == ".png", "version": n.cache_key}
         return out
 
+    def _previews(self, node_id: str) -> dict:
+        """Previews of a node's outputs, made once per result (drawing plots is slow)."""
+        n = self.graph.nodes[node_id]
+        key = (n.cache_key, tuple((k, id(v)) for k, v in n.outputs.items()))
+        cached = self._preview_cache.get(node_id)
+        if cached is None or cached[0] != key:
+            cached = (key, {k: preview(v) for k, v in n.outputs.items()})
+            self._preview_cache[node_id] = cached
+        return cached[1]
+
     def _push_status(self, node_id: str | None = None) -> None:
+        """Send card status to the canvas: only the cards that changed, when the set of
+        cards is the same. ``status`` holds the whole picture for new views, but is updated
+        without syncing it, so one card finishing doesn't re-send every card's plots."""
+        old = self.status
         if node_id is None:
-            self.status = {nid: self._node_status(nid) for nid in self.graph.nodes}
+            new = {nid: self._node_status(nid) for nid in self.graph.nodes}
+            self._preview_cache = {k: v for k, v in self._preview_cache.items() if k in new}
         elif node_id in self.graph.nodes:
-            self.status = {**{k: v for k, v in self.status.items() if k in self.graph.nodes},
-                           node_id: self._node_status(node_id)}
+            new = {**{k: v for k, v in old.items() if k in self.graph.nodes},
+                   node_id: self._node_status(node_id)}
+        else:
+            return
+        if new.keys() != old.keys():
+            self.status = new  # cards added or removed: sync it all
+            return
+        changed = {k: v for k, v in new.items() if old[k] != v}
+        if not changed:
+            return
+        self._trait_values["status"] = new  # keep it current without syncing all of it
+        self._send_status_changes(changed)
+
+    def _send_status_changes(self, changed: dict) -> None:
+        """Tell the canvas about cards whose status changed."""
+        self.send({"type": "status", "nodes": changed})
 
     def _on_graph_change(self, node_id: str | None) -> None:
         if node_id is None:
@@ -281,6 +311,10 @@ class GraphWidget(anywidget.AnyWidget):
                 self._notify(f"Blocked: {', '.join(blocked)}{note}", "error")
             else:
                 self._notify(f"Run complete{note}")
+
+    def _msg_status_sync(self, _msg):
+        # A canvas just opened: it may hold an older copy of ``status`` than this one.
+        self.send({"type": "status", "nodes": self.status, "replace": True})
 
     def _msg_refresh(self, _msg):
         self.files = self.graph.python_files()

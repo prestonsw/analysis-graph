@@ -413,7 +413,10 @@ class Graph:
             self._emit(nid)
 
         def release(nid: str) -> None:
-            self._queued.discard(nid)
+            if nid in self._queued:  # settled without running (e.g. unchanged): no longer waiting
+                self._queued.discard(nid)
+                if nid in self.nodes:
+                    self._emit(nid)
             for child in self.children(nid) & needed:
                 waiting[child] -= 1
                 if waiting[child] == 0:

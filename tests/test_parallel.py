@@ -230,7 +230,20 @@ def test_widget_parallel_setting_and_queued_status(tmp_path):
     send(w, type="add_file", file="b.py", x=300, y=0)
     send(w, type="connect", source="a", source_port="result", target="b", target_port="v")
     seen = []
-    w.observe(lambda c: seen.append(c["new"]["b"]["queued"]), names="status")
+    w.send = lambda content, buffers=None: seen.extend(
+        st["queued"] for nid, st in content.get("nodes", {}).items() if nid == "b")
     send(w, type="run")
     assert True in seen and w.status["b"]["queued"] is False
     assert w.output("b.result") == 2
+
+
+def test_unchanged_steps_stop_showing_as_waiting(tmp_path):
+    (tmp_path / "a.py").write_text("def run():\n    return 1\n")
+    (tmp_path / "b.py").write_text("def run(v):\n    return v + 1\n")
+    w = canvas(tmp_path / "x.graph.json")
+    send(w, type="add_file", file="a.py", x=0, y=0)
+    send(w, type="add_file", file="b.py", x=300, y=0)
+    send(w, type="connect", source="a", source_port="result", target="b", target_port="v")
+    send(w, type="run")
+    send(w, type="run")  # nothing changed: every step is reused, none should stay "waiting"
+    assert not any(st["queued"] for st in w.status.values())
