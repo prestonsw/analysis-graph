@@ -4,14 +4,17 @@ jobs:
   test:
     runs-on: ubuntu-latest
     strategy:
+      fail-fast: false
       matrix:
         python-version: ["3.9", "3.12", "3.13"]
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      # setup-python has no Python 3.9 for the newest Ubuntu runners; uv brings its own
+      # builds of every version, and activates a venv with it.
+      - uses: astral-sh/setup-uv@v6
         with:
           python-version: ${{ matrix.python-version }}
-      - run: pip install -e . pytest
+      - run: uv pip install -e . pytest
       - run: pytest -q
       - run: node --check src/analysis_graph/static/widget.js
       - run: node --test vscode-extension/test/*.test.js
