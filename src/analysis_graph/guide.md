@@ -63,7 +63,8 @@ analysis-graph output analysis.graph.json clean.df --full
 ```
 
 Also: `new` (empty graph), `disconnect GRAPH STEP.INPUT`, `remove GRAPH STEP...`,
-`skip`/`unskip GRAPH STEP...`, `move GRAPH STEP X Y`, `run --force` (ignore the cache),
+`skip`/`unskip GRAPH STEP...`, `move GRAPH STEP X Y`, `mermaid GRAPH` (see below),
+`run --force` (ignore the cache),
 `show --json` and `run --json` (machine-readable). `analysis-graph COMMAND -h` for details.
 Exit code is non-zero when a step fails or a command is refused, with the reason on stderr.
 
@@ -122,6 +123,16 @@ typo in a port name only shows up later as a broken wire. This is the format:
 takes at most one wire; an output can feed any number of inputs. No cycles. `x`/`y` place
 the card (about 300 px wide, and up to 320 px tall with a plot showing). Lay cards out left
 to right in data-flow order, with space between them.
+
+## The diagram in README.md
+
+Every save also keeps a Mermaid flowchart of the graph in `README.md` beside the graph file
+(one block per graph, between `<!-- analysis-graph:start ... -->` and `<!-- analysis-graph:end
+... -->`), so the steps and their wiring show up on GitHub. It's regenerated on each save:
+never edit inside the block, and write anything else in the README outside it.
+`analysis-graph mermaid GRAPH` rewrites it, `--print` prints it, `--off`/`--on` turn it off
+or on (saved in the graph file as `"mermaid": false`). Give steps clear titles (`--label`),
+since those label the boxes.
 
 ## Working so the person can follow along
 

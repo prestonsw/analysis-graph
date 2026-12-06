@@ -88,7 +88,8 @@ class Graph:
 
     def __init__(self, workspace: str | Path = ".", path: str | Path | None = None,
                  save_results: bool = True, results_dir: str | Path | None = None,
-                 max_workers: int | None = None, snowflake: str | dict | None = None):
+                 max_workers: int | None = None, snowflake: str | dict | None = None,
+                 mermaid: bool = True):
         self.workspace = Path(workspace).resolve()
         self.path = Path(path).resolve() if path else None
         #: write each node's outputs to disk after it runs (see ``results_dir``)
@@ -102,6 +103,9 @@ class Graph:
         #: most steps to run at once; ``None`` picks one from the CPU count, ``1`` turns
         #: parallel runs off
         self.max_workers = max_workers
+        #: keep a Mermaid diagram of the graph in the README.md beside the graph file, so
+        #: it can be seen on GitHub (saved in the graph file; see :mod:`analysis_graph.mermaid`)
+        self.mermaid = mermaid
         self._queued: set[str] = set()
         self._snowflake_settings: dict[str, Any] = {}
         self._snowflake: _sf.Snowflake | None = None
@@ -761,6 +765,7 @@ class Graph:
         """Make this graph match ``data`` (a parsed graph file), keeping the results of steps
         whose file, values and inputs are unchanged."""
         self.max_workers = data.get("max_workers")
+        self.mermaid = data.get("mermaid", True) is not False
         with contextlib.suppress(Exception):
             self.configure_snowflake(data.get("snowflake") or {})
         old_nodes, old_edges = self.nodes, set(self.edges)
@@ -901,6 +906,8 @@ class Graph:
              "edges": [e.to_dict() for e in self.edges]}
         if self.max_workers is not None:
             d["max_workers"] = self.max_workers
+        if not self.mermaid:
+            d["mermaid"] = False
         if self._snowflake_settings:
             d["snowflake"] = dict(self._snowflake_settings)
         return d
@@ -922,12 +929,23 @@ class Graph:
         if target == self.path or self.path is None:
             self._saved_text = text
         old_results = self.results_dir
+        old_path = self.path
         self.path = target
         if self.results_dir != old_results:  # "save as": bring finished results along
             for node in self.nodes.values():
                 if node.state == "done":
                     self._store_results(node)
+        self.update_readme()  # with mermaid off, this only takes out a diagram left there
         return target
+
+    def update_readme(self) -> "Path | None":
+        """Write this graph's Mermaid diagram into README.md beside it (or take it out when
+        ``mermaid`` is off). Done on every save; only writes when the diagram changed."""
+        from . import mermaid
+        try:
+            return mermaid.update_readme(self, enabled=self.mermaid)
+        except OSError:
+            return None
 
     @classmethod
     def load(cls, path: str | Path, workspace: str | Path | None = None,
@@ -937,7 +955,8 @@ class Graph:
         text = path.read_text(encoding="utf-8")
         data = json.loads(text)
         g = cls(workspace or path.parent, path=path, save_results=save_results,
-                max_workers=data.get("max_workers"), snowflake=data.get("snowflake"))
+                max_workers=data.get("max_workers"), snowflake=data.get("snowflake"),
+                mermaid=data.get("mermaid", True) is not False)
         if snowflake is not None:
             g.configure_snowflake(snowflake)
         for n in data.get("nodes", []):

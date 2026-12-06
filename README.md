@@ -391,6 +391,33 @@ that's there, or updating its earlier copy), so Claude Code reads it when it sta
 folder. Ask Claude for an analysis with the canvas open and you can watch it build the
 graph step by step, then click any card to read its code and results.
 
+## On GitHub
+
+Every save also keeps a [Mermaid](https://mermaid.js.org) flowchart of the graph in the
+`README.md` beside the graph file, so anyone browsing the repository on GitHub sees the
+steps and how they connect, with no install. Each box is a step (its title and file), each
+arrow is labelled with the value it carries (`clean_df`, or `clean_df → data` when the input
+has another name), and skipped steps are dashed. Under the diagram, a list links each step
+to its `.py` file.
+
+The diagram sits between `<!-- analysis-graph:start my.graph.json ... -->` and
+`<!-- analysis-graph:end my.graph.json -->`; the rest of the README is yours and is left
+alone (the README is created if missing). Several graphs in one folder each get a block.
+Moving cards doesn't change the diagram, so it doesn't touch the README.
+
+Clicking a box opens its file too. GitHub only follows full URLs there, so when the folder
+is in a git repository whose `origin` is on GitHub, boxes link to the file on GitHub's
+default branch; elsewhere (VS Code's preview, say) they use relative paths.
+
+```bash
+analysis-graph mermaid my.graph.json           # rewrite it now
+analysis-graph mermaid my.graph.json --print   # just print it
+analysis-graph mermaid my.graph.json --off     # stop, and take it out of README.md (--on undoes)
+```
+
+From Python: `Graph(..., mermaid=False)` or `g.mermaid = False`. The setting is saved in
+the graph file.
+
 ## Example
 
 `examples/demo.ipynb` opens `examples/demo.graph.json`: a simulated signal that branches
@@ -408,6 +435,7 @@ jupyter lab examples/demo.ipynb
 src/analysis_graph/
   cli.py         the `analysis-graph` command (show, add, connect, run, output, guide, ...)
   guide.md       how graphs work, for Claude: `analysis-graph guide` / `init-claude`
+  mermaid.py     the Mermaid diagram kept in README.md beside each graph
   spec.py        reads a file's inputs/outputs with `ast` (no code is run)
   graph.py       nodes, edges, cycle checks, cached parallel execution, save/load
   snowflake_session.py

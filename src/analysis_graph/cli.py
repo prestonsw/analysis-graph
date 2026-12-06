@@ -34,7 +34,7 @@ CARD_W, CARD_H = 300, 300
 
 
 #: commands that change the graph file
-EDITS = {"add", "connect", "disconnect", "set", "remove", "skip", "unskip", "move"}
+EDITS = {"add", "connect", "disconnect", "set", "remove", "skip", "unskip", "move", "mermaid"}
 
 
 class CLIError(Exception):
@@ -428,6 +428,29 @@ def cmd_move(args) -> int:
     return 0
 
 
+def cmd_mermaid(args) -> int:
+    from . import mermaid
+
+    g = _load(args.graph, results=False)
+    if args.print:
+        print("```mermaid\n" + mermaid.flowchart(g) + "\n```")
+        return 0
+    if args.off or args.on:
+        g.mermaid = bool(args.on)
+        g.save()  # saves the setting; adds or removes the README block
+        readme = g.path.parent / mermaid.README
+        print(f"Diagram {'on' if g.mermaid else 'off'}: "
+              f"{'kept up to date in' if g.mermaid else 'removed from'} {_rel(g, readme)}")
+        return 0
+    if not g.mermaid:
+        print("The diagram is off for this graph. Turn it on with --on, or use --print.")
+        return 0
+    written = g.update_readme()
+    readme = g.path.parent / mermaid.README
+    print(f"{'Updated' if written else 'Already up to date:'} {_rel(g, readme)}")
+    return 0
+
+
 def cmd_run(args) -> int:
     g = _load(args.graph)
     for nid in list(args.steps) + list(args.skip or []):
@@ -580,6 +603,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("step")
     p.add_argument("x", type=float)
     p.add_argument("y", type=float)
+
+    p = add("mermaid", "write the graph as a Mermaid diagram into README.md beside it "
+                       "(done on every save; shows on GitHub)", cmd_mermaid)
+    g = p.add_mutually_exclusive_group()
+    g.add_argument("--print", action="store_true", help="print the diagram instead")
+    g.add_argument("--off", action="store_true", help="stop keeping it in README.md, and remove it")
+    g.add_argument("--on", action="store_true", help="keep it in README.md again")
 
     p = add("run", "run the graph, or the named steps and what they depend on", cmd_run)
     p.add_argument("steps", nargs="*", metavar="STEP")
