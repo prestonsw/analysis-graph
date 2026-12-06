@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from . import results as _results
-from .graph import Graph, GraphError, _split_port
+from .graph import Graph, GraphError, _split_port, edit_lock
 from .spec import parse_source
 
 GUIDE = Path(__file__).with_name("guide.md")
@@ -31,6 +31,10 @@ CLAUDE_END = "<!-- analysis-graph guide: end -->"
 
 #: room a card takes on the grid, for placing new steps without overlapping others
 CARD_W, CARD_H = 300, 300
+
+
+#: commands that change the graph file
+EDITS = {"add", "connect", "disconnect", "set", "remove", "skip", "unskip", "move"}
 
 
 class CLIError(Exception):
@@ -605,7 +609,13 @@ def main(argv: list[str] | None = None) -> None:
         return
     args = build_parser().parse_args(argv)
     try:
-        code = args.func(args)
+        graph = getattr(args, "graph", None)
+        if args.cmd in EDITS and graph:
+            # read, change and save the file without the canvas saving in between
+            with edit_lock(Path(graph).resolve()):
+                code = args.func(args)
+        else:
+            code = args.func(args)
     except (CLIError, GraphError, KeyError) as exc:
         msg = exc.args[0] if isinstance(exc, KeyError) and exc.args else exc
         print(f"error: {msg}", file=sys.stderr)

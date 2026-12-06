@@ -728,6 +728,7 @@ class Graph:
         a script, or Claude) shows up on it.
         """
         with self.lock:
+            self.last_sync = {}
             changed = self._sync_graph_file()
             changed = self._sync_node_files() or changed
             changed = self._sync_results() or changed
@@ -749,8 +750,11 @@ class Graph:
             data = json.loads(text)
         except ValueError:
             return False  # half-written: try again next time
+        before = set(self.nodes)
         self._apply(data, self.path)
         self._saved_text = text
+        self.last_sync.update(graph=True, added=[n for n in self.nodes if n not in before],
+                              removed=[n for n in before if n not in self.nodes])
         return True
 
     def _apply(self, data: dict, path: Path) -> None:
@@ -808,13 +812,15 @@ class Graph:
                 continue
             before = (node.spec.inputs, node.spec.outputs, node.spec.error, node.spec.doc)
             self.refresh(nid)
-            if node.state == "done":
+            this = before != (node.spec.inputs, node.spec.outputs, node.spec.error, node.spec.doc)
+            if node.state == "done":  # only marked stale: nothing runs until asked to
                 _, key, problem = self._prepare(nid)
                 if problem is not None or key != node.cache_key:
                     self._mark_stale(nid)
-                    changed = True
-            if before != (node.spec.inputs, node.spec.outputs, node.spec.error, node.spec.doc):
+                    this = True
+            if this:
                 changed = True
+                self.last_sync.setdefault("code", []).append(nid)
         return changed
 
     def _sync_results(self) -> bool:
@@ -841,6 +847,8 @@ class Graph:
                 continue  # our own result
             old_key = node.cache_key
             state = self._restore(nid)
+            if state is not None:
+                self.last_sync.setdefault("results", []).append(nid)
             if state is not None and node.cache_key != old_key:
                 for d in self.descendants(nid):
                     if self.nodes[d].state == "done":
@@ -883,6 +891,8 @@ class Graph:
         return True
 
     _live_pid: int | None = None
+    #: what the last :meth:`sync_from_disk` picked up (for the canvas's notice)
+    last_sync: dict = {}
 
     # --------------------------------------------------------- persistence
     def to_dict(self) -> dict:
@@ -908,7 +918,7 @@ class Graph:
             except ValueError:
                 n["file"] = p.as_posix()
         text = json.dumps(data, indent=2) + "\n"
-        target.write_text(text, encoding="utf-8")
+        _write_atomic(target, text)
         if target == self.path or self.path is None:
             self._saved_text = text
         old_results = self.results_dir
@@ -983,6 +993,57 @@ class Graph:
 
     def __repr__(self) -> str:
         return f"<Graph {len(self.nodes)} nodes, {len(self.edges)} edges, workspace={self.workspace}>"
+
+
+def _write_atomic(path: Path, text: str) -> None:
+    """Write via a temporary file and a rename, so readers never see a half-written file."""
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        tmp.write_text(text, encoding="utf-8")
+        os.replace(tmp, path)
+    finally:
+        with contextlib.suppress(OSError):
+            tmp.unlink()
+
+
+@contextlib.contextmanager
+def edit_lock(graph_path: Path | None, timeout: float = 10.0, stale: float = 30.0):
+    """Hold ``.<name>.lock`` next to a graph file while reading, changing and saving it, so
+    the canvas and the ``analysis-graph`` command never save over each other's edits.
+
+    A lock left behind by a crashed process is taken over after ``stale`` seconds. If the
+    lock can't be had within ``timeout`` seconds, the edit goes ahead anyway rather than
+    hanging the canvas.
+    """
+    if graph_path is None:
+        yield
+        return
+    lock = graph_path.with_name(f".{graph_path.name}.lock")
+    deadline = time.monotonic() + timeout
+    held = False
+    while True:
+        try:
+            fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            os.write(fd, str(os.getpid()).encode())
+            os.close(fd)
+            held = True
+            break
+        except FileExistsError:
+            with contextlib.suppress(OSError):
+                if time.time() - lock.stat().st_mtime > stale:
+                    lock.unlink()
+                    continue
+            if time.monotonic() > deadline:
+                break
+            time.sleep(0.02)
+        except OSError:  # read-only folder and the like: nothing to coordinate with
+            break
+    try:
+        yield
+    finally:
+        if held:
+            with contextlib.suppress(OSError):
+                lock.unlink()
 
 
 def _stat(path: Path) -> tuple | None:

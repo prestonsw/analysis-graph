@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 import threading
 import traceback
 from pathlib import Path
@@ -12,7 +13,7 @@ import anywidget
 import traitlets
 
 from . import links
-from .graph import Graph, GraphError
+from .graph import Graph, GraphError, edit_lock
 from .preview import preview
 
 STATIC = Path(__file__).parent / "static"
@@ -86,6 +87,8 @@ class GraphWidget(anywidget.AnyWidget):
         try:
             self._syncing = True
             changed = self.graph.sync_from_disk()
+            if changed:
+                self._notify_outside_change()
             if files:
                 found = self.graph.python_files()
                 if found != self.files:
@@ -95,14 +98,36 @@ class GraphWidget(anywidget.AnyWidget):
             self._syncing = False
             self.graph.lock.release()
 
+    _NO_FILE_LOCK = {"run", "source", "image", "reveal", "status_sync"}
+
     def _catch_up(self) -> None:
         self._syncing = True
         try:
-            self.graph.sync_from_disk()
+            if self.graph.sync_from_disk():
+                self._notify_outside_change()
         except Exception:
             traceback.print_exc()
         finally:
             self._syncing = False
+
+    def _notify_outside_change(self) -> None:
+        """Say briefly what came in from outside, e.g. "Updated from disk: added mean; 2
+        results"."""
+        report = self.graph.last_sync
+        parts = []
+        if report.get("added"):
+            parts.append("added " + ", ".join(report["added"][:4]))
+        if report.get("removed"):
+            parts.append("removed " + ", ".join(report["removed"][:4]))
+        if report.get("graph") and not parts:
+            parts.append("graph file changed")
+        if report.get("code"):
+            parts.append("code changed in " + ", ".join(report["code"][:4]))
+        if report.get("results"):
+            n = len(report["results"])
+            parts.append(f"{n} new result{'s' if n != 1 else ''}")
+        if parts:
+            self._notify("Updated from disk: " + "; ".join(parts))
 
     def close(self) -> None:
         self._stop_watch.set()
@@ -248,9 +273,12 @@ class GraphWidget(anywidget.AnyWidget):
         if handler is None:
             return
         try:
-            with self.graph.lock:
-                # apply the edit on top of the latest graph file, so a change made outside
-                # the canvas a moment ago (a terminal, Claude) isn't lost by the autosave
+            # Apply the edit on top of the latest graph file, so a change made outside the
+            # canvas a moment ago (a terminal, Claude) isn't lost by the autosave. Runs don't
+            # take the file lock: they don't change the file, and they can take a while.
+            file_lock = edit_lock(self.graph.path) if msg.get("type") not in self._NO_FILE_LOCK \
+                else contextlib.nullcontext()
+            with self.graph.lock, file_lock:
                 self._catch_up()
                 handler(msg)
         except GraphError as exc:

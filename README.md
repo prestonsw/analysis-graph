@@ -372,6 +372,13 @@ Also `connect`, `disconnect`, `set`, `remove`, `skip`/`unskip`, `move`, `run --f
 that fails, and exits non-zero if one did. A failed step's error is saved with its results
 too, so a canvas opened later (or `show`) says why it failed.
 
+**When both change the graph at once.** The canvas never runs anything because a file
+changed: edited code only marks that step (and the ones below it) stale, and a small notice
+says what came in (*Updated from disk: added mean; 2 new results*). The graph file is
+always written to a temporary file and renamed into place, so nothing reads it half-written.
+Each edit, from the canvas or the command, holds a short lock (`.<name>.graph.json.lock`),
+reads the latest file, applies just that edit and saves, so neither undoes the other.
+
 **Letting Claude do the analysis.** `analysis-graph guide` prints a short guide to the
 graph format, how steps declare inputs and outputs, these commands, and saved results,
 written so Claude (or a new teammate) can work with a graph straight away.

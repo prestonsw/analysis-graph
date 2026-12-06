@@ -329,3 +329,79 @@ def test_canvas_edit_right_after_terminal_change_keeps_both(ws):
     assert "mean" in nodes and nodes["double"]["params"] == {"factor": 9}
     assert any(e["target"] == "mean" for e in data["edges"])
     assert "mean" in [n["id"] for n in w.nodes]
+
+
+def test_graph_file_is_written_atomically(ws, monkeypatch):
+    build(ws)
+    g = Graph.load(ws / "a.graph.json")
+    import analysis_graph.graph as graph_mod
+    seen = []
+    real_replace = os.replace
+    monkeypatch.setattr(graph_mod.os, "replace",
+                        lambda a, b: (seen.append((str(a), str(b))), real_replace(a, b))[1])
+    g.save()
+    assert seen and seen[0][1].endswith("a.graph.json") and seen[0][0].endswith(".tmp")
+    assert not list(ws.glob(".*.tmp"))
+
+
+def test_outside_changes_show_a_notice_and_never_run_anything(ws):
+    build(ws)
+    ag("run", "a.graph.json")
+    w = canvas(ws / "a.graph.json", watch=False)
+    time.sleep(0.01)
+    write(ws / "steps" / "double.py", "def run(xs, factor=2):\n    return {'ys': [factor * x + 1 for x in xs]}\n")
+    write(ws / "steps" / "mean.py", "def run(values):\n    return {'mean': 1}\n")
+    ag("add", "a.graph.json", "steps/mean.py", "--in", "values=double.ys")
+    assert w.sync_from_disk()
+    assert "added mean" in w.notice["text"] and "double" in w.notice["text"]
+    # changed code only marks steps stale: nothing ran, no new results were written
+    assert w.status["double"]["state"] == "stale" and w.status["mean"]["state"] == "idle"
+    assert json.loads((ws / "a.results" / "double" / "ys.json").read_text()) == [0, 3, 6, 9]
+    assert not (ws / "a.results" / "mean").exists()
+    ag("run", "a.graph.json")
+    w.sync_from_disk()
+    assert "new results" in w.notice["text"]
+
+
+def test_simultaneous_edits_from_terminal_and_canvas(ws):
+    """The command line and the canvas edit the graph at the same time: nothing is lost."""
+    import threading
+
+    build(ws)
+    for i in range(12):
+        write(ws / "steps" / f"s{i}.py", f"def run(xs):\n    return {{'v{i}': len(xs)}}\n")
+    w = canvas(ws / "a.graph.json", watch=0.01)  # a busy watcher, too
+    errors = []
+
+    def terminal():
+        for i in range(12):
+            code, _, err = ag("add", "a.graph.json", f"steps/s{i}.py", "--in", "xs=load.xs")
+            if code:
+                errors.append(err)
+
+    def user():
+        for i in range(40):
+            w._on_frontend_msg(w, {"type": "move", "id": "load", "x": 1000 + i, "y": 7}, [])
+            w._on_frontend_msg(w, {"type": "set_param", "id": "double", "name": "factor",
+                                   "value": str(i)}, [])
+
+    try:
+        threads = [threading.Thread(target=terminal), threading.Thread(target=user)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(60)
+        assert not errors
+        data = json.loads((ws / "a.graph.json").read_text())
+        nodes = {n["id"]: n for n in data["nodes"]}
+        assert all(f"s{i}" in nodes for i in range(12))  # every terminal add survived
+        assert nodes["load"]["x"] == 1039  # and the canvas's last edits too
+        assert nodes["double"]["params"] == {"factor": 39}
+        assert sum(e["target"].startswith("s") for e in data["edges"]) == 12
+        deadline = time.time() + 5
+        while time.time() < deadline and len(w.nodes) != len(nodes):
+            time.sleep(0.02)
+        assert len(w.nodes) == len(nodes)
+        assert not list(ws.glob(".a.graph.json.lock"))
+    finally:
+        w.close()
