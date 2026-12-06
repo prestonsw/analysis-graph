@@ -27,12 +27,12 @@ pip install git+https://github.com/prestonsw/analysis-graph
 To work on the code itself, clone the repository and `pip install -e ".[dev,examples]"`.
 
 **2. The VS Code extension** (optional, for opening `.graph.json` files in their own tab):
-download `analysis-graph-0.2.0.vsix` from the
+download `analysis-graph-0.2.1.vsix` from the
 [latest release](https://github.com/prestonsw/analysis-graph/releases/latest), then in VS Code
 open **Extensions ▸ ⋯ ▸ Install from VSIX…** and pick the file. Or from a terminal:
 
 ```bash
-code --install-extension analysis-graph-0.2.0.vsix
+code --install-extension analysis-graph-0.2.1.vsix
 ```
 
 The extension carries its own copy of the Python package, so if you skip step 1 the tab
@@ -66,7 +66,7 @@ starting JupyterLab, or `c.AnalysisGraph.python = "/path/to/python"` in
 `jupyter_server_config.py`. That environment needs `analysis-graph` installed too.
 To see the file as JSON, right-click it ▸ **Open With ▸ Editor**.
 
-**VS Code.** Install the extension ([`analysis-graph-0.2.0.vsix`](https://github.com/prestonsw/analysis-graph/releases/latest):
+**VS Code.** Install the extension ([`analysis-graph-0.2.1.vsix`](https://github.com/prestonsw/analysis-graph/releases/latest):
 **Extensions ▸ ⋯ ▸ Install from VSIX…**) and double-click a `*.graph.json` file in the
 Explorer. Steps run in the interpreter picked with **Python: Select Interpreter** (or the
 `analysisGraph.python` setting). If that interpreter doesn't have the `analysis-graph`
@@ -424,6 +424,11 @@ The diagram sits between `<!-- analysis-graph:start my.graph.json ... -->` and
 `<!-- analysis-graph:end my.graph.json -->`; the rest of the README is yours and is left
 alone (the README is created if missing). Several graphs in one folder each get a block.
 Moving cards doesn't change the diagram, so it doesn't touch the README.
+
+VS Code's built-in Markdown preview shows Mermaid blocks as plain text. To see the diagram
+there too, install the
+[Markdown Preview Mermaid Support](https://marketplace.visualstudio.com/items?itemName=bierner.markdown-mermaid)
+extension.
 
 Clicking a box opens its file too. GitHub only follows full URLs there, so when the folder
 is in a git repository whose `origin` is on GitHub, boxes link to the file on GitHub's
