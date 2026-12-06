@@ -1,0 +1,116 @@
+# Publishes a release whenever the version on main changes.
+#
+# After the tests pass on a push to main, this reads the version from
+# vscode-extension/package.json. If there is no tag vX.Y.Z for it yet, it builds the .vsix
+# (with the Python wheel inside), tags the commit, and creates a GitHub release with
+# the .vsix attached, under its versioned name and as analysis-graph.vsix, so
+# https://github.com/prestonsw/analysis-graph/releases/latest/download/analysis-graph.vsix
+# always gets the newest one. Pushes that don't change the version do nothing.
+#
+# VS Code Marketplace (optional): add a repository secret VSCE_PAT (an Azure DevOps token
+# with Marketplace ▸ Manage scope) and the same .vsix is published there too. Without the
+# secret that step is skipped. The publisher ID comes from "publisher" in
+# vscode-extension/package.json, or from a repository variable VSCE_PUBLISHER if set.
+#
+# To release: bump the version in pyproject.toml, src/analysis_graph/__init__.py and
+# vscode-extension/package.json, and merge to main. To (re)run by hand: Actions ▸
+# release ▸ Run workflow.
+name: release
+
+on:
+  workflow_run:
+    workflows: [tests]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_branch == 'main')
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.SHA }}
+
+      - name: Read version and check for an existing release
+        id: v
+        run: |
+          ext=$(node -p "require('./vscode-extension/package.json').version")
+          py=$(sed -nE 's/^version *= *"([^"]+)".*/\1/p' pyproject.toml)
+          init=$(sed -nE 's/^__version__ *= *"([^"]+)".*/\1/p' src/analysis_graph/__init__.py)
+          echo "package.json $ext, pyproject.toml $py, __init__.py $init"
+          if [ "$ext" != "$py" ] || [ "$ext" != "$init" ]; then
+            echo "::error::Versions differ. Keep them the same in all three files."
+            exit 1
+          fi
+          echo "version=$ext" >> "$GITHUB_OUTPUT"
+          if git ls-remote --exit-code --tags origin "refs/tags/v$ext" >/dev/null; then
+            echo "Tag v$ext already exists; nothing to release."
+            echo "release=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "release=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/setup-python@v5
+        if: steps.v.outputs.release == 'true'
+        with:
+          python-version: "3.12"
+
+      - uses: actions/setup-node@v4
+        if: steps.v.outputs.release == 'true'
+        with:
+          node-version: 20
+
+      - name: Build the .vsix
+        if: steps.v.outputs.release == 'true'
+        working-directory: vscode-extension
+        env:
+          PYTHON: python
+          VSCE_PUBLISHER: ${{ vars.VSCE_PUBLISHER }}
+        run: |
+          if [ -n "$VSCE_PUBLISHER" ]; then
+            node -e 'const f="package.json",p=require("./"+f);p.publisher=process.env.VSCE_PUBLISHER;require("fs").writeFileSync(f,JSON.stringify(p,null,2)+"\n")'
+          fi
+          npm ci
+          npx vsce package --out "analysis-graph-${{ steps.v.outputs.version }}.vsix"
+          cp "analysis-graph-${{ steps.v.outputs.version }}.vsix" analysis-graph.vsix
+
+      - name: Create tag and GitHub release
+        if: steps.v.outputs.release == 'true'
+        working-directory: vscode-extension
+        run: |
+          v=${{ steps.v.outputs.version }}
+          cat > notes.md <<NOTES
+          **VS Code extension:** download [analysis-graph-$v.vsix](https://github.com/${{ github.repository }}/releases/download/v$v/analysis-graph-$v.vsix), then in VS Code **Extensions ▸ ⋯ ▸ Install from VSIX…**, or \`code --install-extension analysis-graph-$v.vsix\`.
+
+          **Python package:** \`pip install git+https://github.com/${{ github.repository }}@v$v\`
+          NOTES
+          gh release create "v$v" --target "$SHA" --title "v$v" --notes-file notes.md --generate-notes \
+            "analysis-graph-$v.vsix" analysis-graph.vsix
+
+      - name: Publish to the VS Code Marketplace (only if VSCE_PAT is set)
+        if: steps.v.outputs.release == 'true'
+        working-directory: vscode-extension
+        env:
+          VSCE_PAT: ${{ secrets.VSCE_PAT }}
+        run: |
+          if [ -z "$VSCE_PAT" ]; then
+            echo "No VSCE_PAT secret; skipping the Marketplace."
+            exit 0
+          fi
+          npx vsce publish --packagePath "analysis-graph-${{ steps.v.outputs.version }}.vsix"

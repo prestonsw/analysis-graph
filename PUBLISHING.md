@@ -63,6 +63,16 @@ no wheel is bundled.
 
 ## Each release
 
-1. Bump the version in the three places above.
-2. `pytest` and `node --test vscode-extension/test/*.test.js`.
-3. `python -m build && twine upload dist/*`, then `cd vscode-extension && npx vsce publish`.
+1. Bump the version in the three places above and merge to `main`.
+2. Once the tests pass there, `.github/workflows/release.yml` builds the `.vsix`, tags the
+   commit `vX.Y.Z` and creates a GitHub release with the `.vsix` attached (also as
+   `analysis-graph.vsix`, which the README's download link points at). If the
+   `VSCE_PAT` secret exists it publishes the same `.vsix` to the Marketplace too.
+3. PyPI is still by hand: `python -m build && twine upload dist/*`.
+
+To have the workflow publish to the Marketplace, after creating the publisher and token
+above add the token as a repository secret named `VSCE_PAT` (Settings ▸ Secrets and
+variables ▸ Actions). If your publisher ID isn't `prestonsw`, either change `"publisher"`
+in `vscode-extension/package.json` or add a repository variable `VSCE_PUBLISHER` with the
+ID. Run it again for an existing version from Actions ▸ release ▸ Run workflow after
+deleting that version's release and tag.

@@ -27,12 +27,12 @@ pip install git+https://github.com/prestonsw/analysis-graph
 To work on the code itself, clone the repository and `pip install -e ".[dev,examples]"`.
 
 **2. The VS Code extension** (optional, for opening `.graph.json` files in their own tab):
-download `analysis-graph-0.2.1.vsix` from the
-[latest release](https://github.com/prestonsw/analysis-graph/releases/latest), then in VS Code
+download [`analysis-graph.vsix`](https://github.com/prestonsw/analysis-graph/releases/latest/download/analysis-graph.vsix) (always the newest
+[release](https://github.com/prestonsw/analysis-graph/releases/latest)), then in VS Code
 open **Extensions ▸ ⋯ ▸ Install from VSIX…** and pick the file. Or from a terminal:
 
 ```bash
-code --install-extension analysis-graph-0.2.1.vsix
+code --install-extension analysis-graph.vsix
 ```
 
 The extension carries its own copy of the Python package, so if you skip step 1 the tab
@@ -66,7 +66,7 @@ starting JupyterLab, or `c.AnalysisGraph.python = "/path/to/python"` in
 `jupyter_server_config.py`. That environment needs `analysis-graph` installed too.
 To see the file as JSON, right-click it ▸ **Open With ▸ Editor**.
 
-**VS Code.** Install the extension ([`analysis-graph-0.2.1.vsix`](https://github.com/prestonsw/analysis-graph/releases/latest):
+**VS Code.** Install the extension ([`analysis-graph.vsix`](https://github.com/prestonsw/analysis-graph/releases/latest/download/analysis-graph.vsix):
 **Extensions ▸ ⋯ ▸ Install from VSIX…**) and double-click a `*.graph.json` file in the
 Explorer. Steps run in the interpreter picked with **Python: Select Interpreter** (or the
 `analysisGraph.python` setting). If that interpreter doesn't have the `analysis-graph`
@@ -493,7 +493,9 @@ That builds the Python wheel and puts it inside the `.vsix` first
 (`scripts/bundle-wheel.js`; set `PYTHON=` to pick the Python that builds it). The versions
 in `pyproject.toml` and `vscode-extension/package.json` must match. Its setup tests run
 with `node --test vscode-extension/test/*.test.js` (`AG_TEST_INSTALL=1` also installs the
-wheel into a fresh venv). See [PUBLISHING.md](PUBLISHING.md) for releasing to the
+wheel into a fresh venv). Releases are automatic: when a version bump lands on `main`,
+[`.github/workflows/release.yml`](.github/workflows/release.yml) builds the `.vsix`, tags
+the commit and creates the GitHub release. See [PUBLISHING.md](PUBLISHING.md) for the
 Marketplace and PyPI.
 
 ## Development
