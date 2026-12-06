@@ -110,3 +110,30 @@ test("missing Python shows a fix, not a crash", async () => {
   assert.match(panel.webview.html, /data-a="pick"/);
   panel.dispose();
 });
+
+test("Create .venv here still opens the canvas when the setting can't be saved", { skip: !process.env.AG_TEST_INSTALL }, async () => {
+  // VS Code refuses some settings writes (e.g. a setting without folder scope written to
+  // folder settings). That used to leave the tab on "Installing…" forever.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ag-ext-"));
+  const graph = path.join(dir, "demo.graph.json");
+  fs.writeFileSync(graph, JSON.stringify({ version: 1, nodes: [], edges: [] }));
+  const vs = fakeVscode({});
+  vs.api.workspace.getConfiguration = () => ({ get: () => undefined, update: async () => { throw new Error("Unable to write to Folder Settings"); } });
+  vs.api.workspace.getWorkspaceFolder = () => ({ uri: { fsPath: dir } });
+  const orig = Module._load;
+  Module._load = function (req, ...rest) { return req === "vscode" ? vs.api : orig.call(this, req, ...rest); };
+  delete require.cache[path.join(ext, "extension.js")];
+  const extension = require(path.join(ext, "extension.js"));
+  Module._load = orig;
+  extension.activate({ extensionPath: ext, subscriptions: [] });
+
+  const panel = fakePanel();
+  await vs.provider.resolveCustomEditor({ uri: vs.api.Uri.file(graph) }, panel);
+  await panel.send({ type: "ag-setup", action: "venv" });
+  for (let i = 0; i < 100 && !/<iframe id="f" src="http:\/\/127\.0\.0\.1:\d+/.test(panel.webview.html); i++) await new Promise((r) => setTimeout(r, 100));
+  assert.match(panel.webview.html, /<iframe id="f" src="http:\/\/127\.0\.0\.1:\d+\/\?token=/);
+  assert.ok(fs.existsSync(path.join(dir, ".venv")));
+  assert.ok(vs.shown.some((m) => m.includes(path.join(dir, ".venv"))));
+  panel.dispose();
+  extension.deactivate();
+});

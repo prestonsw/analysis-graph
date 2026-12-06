@@ -83,9 +83,14 @@ class Session {
   }
 }
 
+/** Interpreters set up from a tab this session (a new .venv), by graph folder, in case the setting couldn't be saved. */
+const chosenPython = new Map(); // venv dir -> python
+
 async function pythonFor(uri) {
   const configured = vscode.workspace.getConfiguration("analysisGraph", uri).get("python");
   if (configured) return configured;
+  const chosen = chosenPython.get(venvDir(uri));
+  if (chosen) return chosen;
   const ext = vscode.extensions.getExtension("ms-python.python");
   if (ext) {
     try {
@@ -131,8 +136,18 @@ async function usePython(uri, python) {
       await api?.environments?.updateActiveEnvironmentPath?.(python, vscode.workspace.getWorkspaceFolder(uri)?.uri);
     } catch (err) { output.appendLine(`Python extension: ${err.message}`); }
   }
-  const target = vscode.workspace.getWorkspaceFolder(uri) ? vscode.ConfigurationTarget.WorkspaceFolder : vscode.ConfigurationTarget.Global;
-  await vscode.workspace.getConfiguration("analysisGraph", uri).update("python", python, target);
+  // Folder settings first (multi-root workspaces), then the workspace, then the user's
+  // settings. A failed write mustn't stop the install: the tab remembers the interpreter
+  // for this session anyway (entry.python).
+  const config = vscode.workspace.getConfiguration("analysisGraph", uri);
+  const targets = vscode.workspace.getWorkspaceFolder(uri)
+    ? [vscode.ConfigurationTarget.WorkspaceFolder, vscode.ConfigurationTarget.Workspace]
+    : [vscode.ConfigurationTarget.Global];
+  for (const target of targets) {
+    try { await config.update("python", python, target); return true; }
+    catch (err) { output.appendLine(`Couldn't save analysisGraph.python (${err.message})`); }
+  }
+  return false;
 }
 
 function nonce() { return crypto.randomBytes(16).toString("base64"); }
@@ -280,6 +295,8 @@ class GraphEditorProvider {
       const wheel = setup.bundledWheel(extensionPath);
       let python = entry.python;
       const key = action === "venv" ? `venv:${venvDir(uri)}` : python;
+      // Show the progress page before pip starts, so its first lines aren't sent to the old page.
+      panel.webview.html = setupHtml(panel.webview, { title: "Installing…", message: "Output is also in the Analysis Graph output panel.", buttons: [], busy: true });
       if (!installs.has(key)) {
         installs.set(key, vscode.window.withProgress(
           { location: vscode.ProgressLocation.Notification, title: "Analysis Graph" },
@@ -289,14 +306,14 @@ class GraphEditorProvider {
               const v = await setup.createVenv(python, venvDir(uri), log);
               if (!v.ok) return { ok: false, kind: "other", message: v.message };
               python = v.python;
+              chosenPython.set(venvDir(uri), python);
               await usePython(uri, python);
             }
             progress.report({ message: `Installing into ${python}…` });
             return { ...(await setup.install(python, { wheel, cwd: path.dirname(uri.fsPath), log })), python };
           }).finally(() => installs.delete(key)));
       }
-      panel.webview.html = setupHtml(panel.webview, { title: "Installing…", message: "Output is also in the Analysis Graph output panel.", buttons: [], busy: true });
-      const result = await installs.get(key);
+      const result = await installs.get(key).catch((err) => ({ ok: false, kind: "other", message: err.message }));
       if (!result.ok) {
         output.appendLine(`Install failed: ${result.message}`);
         if (result.kind === "managed" && action !== "venv") return showSetup(result.message, "managed");

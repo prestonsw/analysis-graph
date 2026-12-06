@@ -1,7 +1,7 @@
 """A Mermaid flowchart of a graph, kept in the README.md next to the graph file.
 
-GitHub (and GitLab, VS Code's Markdown preview, and most docs sites) draw Mermaid blocks as
-diagrams, so anyone looking at the repository sees the steps and how they connect without
+GitHub (and GitLab, and most docs sites) draw Mermaid blocks as diagrams (VS Code's Markdown
+preview needs the Markdown Preview Mermaid Support extension), so anyone looking at the repository sees the steps and how they connect without
 installing anything. Each graph gets its own block, between two marker comments; the rest
 of the README is left alone::
 

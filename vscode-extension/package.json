@@ -2,7 +2,7 @@
   "name": "analysis-graph",
   "displayName": "Analysis Graph",
   "description": "Open .graph.json files as an analysis-graph canvas in their own editor tab.",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "publisher": "prestonsw",
   "icon": "icon.png",
   "keywords": [
@@ -101,6 +101,7 @@
         "analysisGraph.python": {
           "type": "string",
           "default": "",
+          "scope": "resource",
           "markdownDescription": "Python that runs the graph's steps. Leave empty to use the interpreter selected with **Python: Select Interpreter**. It needs `analysis-graph` installed."
         }
       }
