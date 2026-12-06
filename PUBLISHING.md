@@ -11,12 +11,6 @@ update when their installed package is older than it.
 
 ## Before the first release
 
-- **Repository link.** Both stores show a link to the source. If the code goes on GitHub,
-  add it to `vscode-extension/package.json`:
-  `"repository": {"type": "git", "url": "https://github.com/<you>/analysis-graph"}`
-  and to `pyproject.toml`:
-  `[project.urls]` with `Homepage = "https://github.com/<you>/analysis-graph"`.
-  Without it, `vsce package` needs `--allow-missing-repository`.
 - **README images.** `README.md` points at `docs/*.png` with relative paths, which PyPI
   can't show. Once there's a public repository, change them to full
   `https://raw.githubusercontent.com/...` links.

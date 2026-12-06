@@ -18,13 +18,33 @@ Jupyter widgets do (JupyterLab, Notebook, VS Code notebooks, Colab).
 
 ## Install
 
+**1. The Python package** (Python 3.9+), into the environment that will run your steps:
+
 ```bash
 pip install git+https://github.com/prestonsw/analysis-graph
-# or, from a clone, for development
-pip install -e ".[dev,examples]"
 ```
 
-VS Code needs only the Python and Jupyter extensions. Open a `.ipynb`, pick a kernel that
+To work on the code itself, clone the repository and `pip install -e ".[dev,examples]"`.
+
+**2. The VS Code extension** (optional, for opening `.graph.json` files in their own tab):
+download `analysis-graph-0.2.0.vsix` from the
+[latest release](https://github.com/prestonsw/analysis-graph/releases/latest), then in VS Code
+open **Extensions ▸ ⋯ ▸ Install from VSIX…** and pick the file. Or from a terminal:
+
+```bash
+code --install-extension analysis-graph-0.2.0.vsix
+```
+
+The extension carries its own copy of the Python package, so if you skip step 1 the tab
+offers a one-click **Install** into your selected interpreter.
+
+**3. JupyterLab** needs nothing extra: after step 1, restart JupyterLab and `.graph.json`
+files open in their own tab.
+
+**Try it:** `analysis-graph open examples/demo.graph.json` (from a clone) opens the demo
+graph in your browser.
+
+VS Code notebooks need only the Python and Jupyter extensions. Open a `.ipynb`, pick a kernel that
 has `analysis-graph` installed, and run the cell. To drop a `.py` file from VS Code's
 Explorer (or from your computer) onto the grid, hold **Shift** as you drop: without it,
 VS Code catches the drop and opens the file in an editor tab instead.
@@ -46,7 +66,7 @@ starting JupyterLab, or `c.AnalysisGraph.python = "/path/to/python"` in
 `jupyter_server_config.py`. That environment needs `analysis-graph` installed too.
 To see the file as JSON, right-click it ▸ **Open With ▸ Editor**.
 
-**VS Code.** Install the extension (`analysis-graph-0.2.0.vsix`:
+**VS Code.** Install the extension ([`analysis-graph-0.2.0.vsix`](https://github.com/prestonsw/analysis-graph/releases/latest):
 **Extensions ▸ ⋯ ▸ Install from VSIX…**) and double-click a `*.graph.json` file in the
 Explorer. Steps run in the interpreter picked with **Python: Select Interpreter** (or the
 `analysisGraph.python` setting). If that interpreter doesn't have the `analysis-graph`

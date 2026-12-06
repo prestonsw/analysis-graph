@@ -22,6 +22,10 @@ classifiers = [
   "Programming Language :: Python :: 3",
 ]
 
+[project.urls]
+Homepage = "https://github.com/prestonsw/analysis-graph"
+Issues = "https://github.com/prestonsw/analysis-graph/issues"
+
 [project.scripts]
 analysis-graph = "analysis_graph.cli:main"
 
