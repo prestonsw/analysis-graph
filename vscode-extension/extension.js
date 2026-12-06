@@ -10,9 +10,13 @@ const vscode = require("vscode");
 const cp = require("child_process");
 const path = require("path");
 const crypto = require("crypto");
+const setup = require("./setup");
 
 const VIEW_TYPE = "analysisGraph.canvas";
 let output;
+let extensionPath;
+/** One install at a time per interpreter, however many tabs ask. */
+const installs = new Map(); // python -> Promise
 
 /** One Python process per graph file, shared by every tab showing it. */
 const sessions = new Map(); // fsPath -> Session
@@ -109,6 +113,28 @@ async function sessionFor(uri, restart = false) {
   return s;
 }
 
+/** Where "Create .venv here" puts it: the workspace folder holding the graph, else its folder. */
+function venvDir(uri) {
+  return vscode.workspace.getWorkspaceFolder(uri)?.uri.fsPath || path.dirname(uri.fsPath);
+}
+
+/**
+ * Make `python` (a new .venv) the interpreter for graphs in this folder: our setting, which
+ * wins over the Python extension's choice, plus the Python extension so editing the .py
+ * files uses it too.
+ */
+async function usePython(uri, python) {
+  const ext = vscode.extensions.getExtension("ms-python.python");
+  if (ext) {
+    try {
+      const api = ext.isActive ? ext.exports : await ext.activate();
+      await api?.environments?.updateActiveEnvironmentPath?.(python, vscode.workspace.getWorkspaceFolder(uri)?.uri);
+    } catch (err) { output.appendLine(`Python extension: ${err.message}`); }
+  }
+  const target = vscode.workspace.getWorkspaceFolder(uri) ? vscode.ConfigurationTarget.WorkspaceFolder : vscode.ConfigurationTarget.Global;
+  await vscode.workspace.getConfiguration("analysisGraph", uri).update("python", python, target);
+}
+
 function nonce() { return crypto.randomBytes(16).toString("base64"); }
 
 function shellHtml(webview, frameUrl, n, dark) {
@@ -149,8 +175,46 @@ div{max-width:560px;white-space:pre-wrap;text-align:center}button{margin-top:14p
 <script nonce="${n}">const v=acquireVsCodeApi();document.getElementById("r").onclick=()=>v.postMessage({type:"ag-retry"});</script></body></html>`;
 }
 
+function esc(text) {
+  return String(text).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+}
+
+/**
+ * The tab's first-run page: what's missing, and buttons to fix it. `buttons` is a list of
+ * [action, label]; the first is the primary one. Install progress arrives by postMessage.
+ */
+function setupHtml(webview, { title, message, buttons, busy = false, error = "" }) {
+  const n = nonce();
+  const btns = buttons.map(([action, label], i) =>
+    `<button data-a="${action}" class="${i ? "sec" : ""}" ${busy ? "disabled" : ""}>${esc(label)}</button>`).join("");
+  return `<!doctype html><html><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-${n}'">
+<style>body{display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;font:13px var(--vscode-font-family);color:var(--vscode-foreground)}
+.box{max-width:600px;padding:24px}h2{font-size:16px;font-weight:600;margin:0 0 10px}
+p{white-space:pre-wrap;line-height:1.5;margin:0 0 6px;color:var(--vscode-descriptionForeground)}
+.err{color:var(--vscode-errorForeground)}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin-top:16px}
+button{color:var(--vscode-button-foreground);background:var(--vscode-button-background);border:0;padding:6px 14px;cursor:pointer;font:inherit}
+button:hover{background:var(--vscode-button-hoverBackground)}
+button.sec{color:var(--vscode-button-secondaryForeground);background:var(--vscode-button-secondaryBackground)}
+button:disabled{opacity:.5;cursor:default}
+#log{margin-top:14px;font:12px var(--vscode-editor-font-family);color:var(--vscode-descriptionForeground);white-space:pre-wrap;word-break:break-all;min-height:1.4em}</style></head>
+<body><div class="box"><h2>${esc(title)}</h2><p>${esc(message)}</p>${error ? `<p class="err">${esc(error)}</p>` : ""}
+<div class="row">${btns}</div><div id="log">${busy ? "Starting…" : ""}</div></div>
+<script nonce="${n}">
+const v = acquireVsCodeApi();
+for (const b of document.querySelectorAll("button")) b.onclick = () => {
+  for (const x of document.querySelectorAll("button")) x.disabled = true;
+  v.postMessage({ type: "ag-setup", action: b.dataset.a });
+};
+window.addEventListener("message", (e) => {
+  if (e.data?.type === "ag-setup-log") document.getElementById("log").textContent = e.data.line;
+});
+</script></body></html>`;
+}
+
 class GraphEditorProvider {
-  constructor(context) { this.context = context; this.active = null; }
+  constructor(context) { this.context = context; this.active = null; this.entries = new Set(); }
 
   openCustomDocument(uri) { return { uri, dispose() {} }; }
 
@@ -161,6 +225,17 @@ class GraphEditorProvider {
     const entry = { panel, uri };
 
     const load = async (restart = false) => {
+      const running = sessions.get(uri.fsPath);
+      if (restart || !running?.proc) {
+        // Check the interpreter before starting Python, so a missing package shows a
+        // one-click fix instead of an import error.
+        const python = await pythonFor(uri);
+        const wheel = setup.bundledWheel(extensionPath);
+        const st = await setup.probe(python, path.dirname(uri.fsPath), wheel?.version);
+        entry.python = python;
+        entry.check = st;
+        if (!st.ok) { output.appendLine(`Setup needed for ${python}: ${st.reason}`); return showSetup(); }
+      }
       const s = await sessionFor(uri, restart);
       s.panels.add(panel);
       try {
@@ -176,8 +251,81 @@ class GraphEditorProvider {
     };
     entry.load = load;
 
+    const showSetup = (error = "", errorKind = "") => {
+      const st = entry.check;
+      const pick = ["pick", "Pick another interpreter"];
+      let title, buttons;
+      if (st.reason === "no-python") {
+        title = "Python not found";
+        buttons = [pick, ["get-python", "Get Python"], ["log", "Show log"]];
+      } else if (st.reason === "old-python") {
+        title = "This Python is too old";
+        buttons = [pick, ["get-python", "Get Python"]];
+      } else {
+        title = st.reason === "outdated" ? "Update Analysis Graph's Python package" : "One more step: install Analysis Graph's Python package";
+        buttons = [["install", st.reason === "outdated" ? "Update" : "Install"], pick];
+        if (errorKind === "managed") buttons.unshift(["venv", "Create .venv here and install"]);
+        if (error) buttons.push(["log", "Show log"]);
+      }
+      panel.webview.html = setupHtml(panel.webview, { title, message: st.message, buttons, error });
+    };
+
+    const runInstall = async (action) => {
+      const log = (line) => {
+        output.appendLine(line);
+        for (const e of this.entries) if (e.uri.fsPath === uri.fsPath || e.python === entry.python) {
+          e.panel.webview.postMessage({ type: "ag-setup-log", line });
+        }
+      };
+      const wheel = setup.bundledWheel(extensionPath);
+      let python = entry.python;
+      const key = action === "venv" ? `venv:${venvDir(uri)}` : python;
+      if (!installs.has(key)) {
+        installs.set(key, vscode.window.withProgress(
+          { location: vscode.ProgressLocation.Notification, title: "Analysis Graph" },
+          async (progress) => {
+            if (action === "venv") {
+              progress.report({ message: "Creating a virtual environment…" });
+              const v = await setup.createVenv(python, venvDir(uri), log);
+              if (!v.ok) return { ok: false, kind: "other", message: v.message };
+              python = v.python;
+              await usePython(uri, python);
+            }
+            progress.report({ message: `Installing into ${python}…` });
+            return { ...(await setup.install(python, { wheel, cwd: path.dirname(uri.fsPath), log })), python };
+          }).finally(() => installs.delete(key)));
+      }
+      panel.webview.html = setupHtml(panel.webview, { title: "Installing…", message: "Output is also in the Analysis Graph output panel.", buttons: [], busy: true });
+      const result = await installs.get(key);
+      if (!result.ok) {
+        output.appendLine(`Install failed: ${result.message}`);
+        if (result.kind === "managed" && action !== "venv") return showSetup(result.message, "managed");
+        return showSetup(result.message, result.kind);
+      }
+      output.appendLine(`Installed analysis-graph into ${result.python}`);
+      vscode.window.showInformationMessage(`Analysis Graph is ready (installed into ${result.python}).`);
+      // Every tab waiting on this interpreter can open now.
+      for (const e of [...this.entries]) if (e === entry || (e.check && !e.check.ok)) e.load(true);
+    };
+
+    const onSetupAction = async (action) => {
+      if (action === "install" || action === "venv") return runInstall(action);
+      if (action === "pick") {
+        const hasPython = vscode.extensions.getExtension("ms-python.python");
+        if (hasPython) await vscode.commands.executeCommand("python.setInterpreter");
+        else await vscode.commands.executeCommand("workbench.action.openSettings", "analysisGraph.python");
+        return load(true);
+      }
+      if (action === "get-python") {
+        await vscode.env.openExternal(vscode.Uri.parse("https://www.python.org/downloads/"));
+        return showSetup();
+      }
+      if (action === "log") { output.show(true); return showSetup(); }
+    };
+
     panel.webview.onDidReceiveMessage(async (msg) => {
       if (msg.type === "ag-retry") return load(true);
+      if (msg.type === "ag-setup") return onSetupAction(msg.action);
       if (msg.type === "ag-open" && msg.path) {
         await vscode.commands.executeCommand("vscode.open", vscode.Uri.file(msg.path), { viewColumn: vscode.ViewColumn.Beside, preview: false });
       } else if (msg.type === "ag-reveal" && msg.path) {
@@ -186,6 +334,7 @@ class GraphEditorProvider {
     });
     panel.onDidChangeViewState(() => { if (panel.active) this.active = entry; });
     panel.onDidDispose(() => {
+      this.entries.delete(entry);
       if (this.active === entry) this.active = null;
       const s = sessions.get(uri.fsPath);
       if (s) {
@@ -194,12 +343,14 @@ class GraphEditorProvider {
       }
     });
     this.active = entry;
+    this.entries.add(entry);
     await load();
   }
 }
 
 function activate(context) {
   output = vscode.window.createOutputChannel("Analysis Graph");
+  extensionPath = context.extensionPath;
   const provider = new GraphEditorProvider(context);
   context.subscriptions.push(
     output,

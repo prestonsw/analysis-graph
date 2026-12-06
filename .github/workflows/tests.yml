@@ -14,3 +14,4 @@ jobs:
       - run: pip install -e . pytest
       - run: pytest -q
       - run: node --check src/analysis_graph/static/widget.js
+      - run: node --test vscode-extension/test/*.test.js

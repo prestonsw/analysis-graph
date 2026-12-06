@@ -2,12 +2,36 @@
   "name": "analysis-graph",
   "displayName": "Analysis Graph",
   "description": "Open .graph.json files as an analysis-graph canvas in their own editor tab.",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "publisher": "prestonsw",
+  "icon": "icon.png",
+  "keywords": [
+    "graph",
+    "dataflow",
+    "analysis",
+    "python",
+    "pipeline",
+    "notebook",
+    "canvas"
+  ],
   "license": "MIT",
-  "engines": { "vscode": "^1.80.0" },
-  "categories": ["Data Science", "Visualization", "Notebooks"],
+  "engines": {
+    "vscode": "^1.80.0"
+  },
+  "categories": [
+    "Data Science",
+    "Visualization",
+    "Notebooks"
+  ],
   "main": "./extension.js",
+  "scripts": {
+    "vscode:prepublish": "node scripts/bundle-wheel.js",
+    "package": "vsce package",
+    "test": "node --test test/*.test.js"
+  },
+  "devDependencies": {
+    "@vscode/vsce": "^3.2.0"
+  },
   "activationEvents": [],
   "extensionDependencies": [],
   "contributes": {
@@ -15,22 +39,52 @@
       {
         "viewType": "analysisGraph.canvas",
         "displayName": "Analysis Graph",
-        "selector": [{ "filenamePattern": "*.graph.json" }],
+        "selector": [
+          {
+            "filenamePattern": "*.graph.json"
+          }
+        ],
         "priority": "default"
       }
     ],
     "commands": [
-      { "command": "analysisGraph.new", "title": "New Analysis Graph", "category": "Analysis Graph" },
-      { "command": "analysisGraph.restart", "title": "Restart Python for This Graph", "category": "Analysis Graph", "icon": "$(debug-restart)" },
-      { "command": "analysisGraph.openAsText", "title": "Open Graph File as Text", "category": "Analysis Graph", "icon": "$(go-to-file)" }
+      {
+        "command": "analysisGraph.new",
+        "title": "New Analysis Graph",
+        "category": "Analysis Graph"
+      },
+      {
+        "command": "analysisGraph.restart",
+        "title": "Restart Python for This Graph",
+        "category": "Analysis Graph",
+        "icon": "$(debug-restart)"
+      },
+      {
+        "command": "analysisGraph.openAsText",
+        "title": "Open Graph File as Text",
+        "category": "Analysis Graph",
+        "icon": "$(go-to-file)"
+      }
     ],
     "menus": {
       "editor/title": [
-        { "command": "analysisGraph.restart", "when": "activeCustomEditorId == analysisGraph.canvas", "group": "navigation" },
-        { "command": "analysisGraph.openAsText", "when": "activeCustomEditorId == analysisGraph.canvas", "group": "navigation" }
+        {
+          "command": "analysisGraph.restart",
+          "when": "activeCustomEditorId == analysisGraph.canvas",
+          "group": "navigation"
+        },
+        {
+          "command": "analysisGraph.openAsText",
+          "when": "activeCustomEditorId == analysisGraph.canvas",
+          "group": "navigation"
+        }
       ],
       "explorer/context": [
-        { "command": "analysisGraph.new", "when": "explorerResourceIsFolder", "group": "navigation@9" }
+        {
+          "command": "analysisGraph.new",
+          "when": "explorerResourceIsFolder",
+          "group": "navigation@9"
+        }
       ]
     },
     "configuration": {

@@ -10,3 +10,6 @@ dist/
 *.results/
 node_modules/
 *.vsix
+
+# VS Code extension: the wheel is built into it when packaging
+vscode-extension/python/

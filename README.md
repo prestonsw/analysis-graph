@@ -46,11 +46,15 @@ starting JupyterLab, or `c.AnalysisGraph.python = "/path/to/python"` in
 `jupyter_server_config.py`. That environment needs `analysis-graph` installed too.
 To see the file as JSON, right-click it ▸ **Open With ▸ Editor**.
 
-**VS Code.** Install the extension from `vscode-extension/`
-(`analysis-graph-0.1.0.vsix`: **Extensions ▸ ⋯ ▸ Install from VSIX…**). Double-click a
-`*.graph.json` file in the Explorer. Steps run in the interpreter picked with
-**Python: Select Interpreter** (or the `analysisGraph.python` setting), which needs
-`analysis-graph` installed. The tab's title bar has **Restart Python** and **Open Graph
+**VS Code.** Install the extension (`analysis-graph-0.2.0.vsix`:
+**Extensions ▸ ⋯ ▸ Install from VSIX…**) and double-click a `*.graph.json` file in the
+Explorer. Steps run in the interpreter picked with **Python: Select Interpreter** (or the
+`analysisGraph.python` setting). If that interpreter doesn't have the `analysis-graph`
+package yet, or has an older one, the tab says so and offers **Install**: one click
+installs it there from a copy inside the extension (pip still downloads tornado and
+anywidget if they're missing). If the interpreter is a system Python that won't take
+packages (Homebrew, apt), it offers **Create .venv here and install** instead, and uses
+that `.venv` from then on. The tab's title bar has **Restart Python** and **Open Graph
 File as Text**; right-click a folder ▸ **New Analysis Graph** to start one. Right-click a
 card for **Open in editor** (opens the `.py` beside the canvas). Python's output and
 errors are in the **Analysis Graph** output panel. As with notebooks, hold **Shift**
@@ -431,7 +435,13 @@ node node_modules/@jupyterlab/builder/lib/build-labextension.js \
   --core-path "$(python -c 'import jupyterlab, os; print(os.path.dirname(jupyterlab.__file__))')/staging" .
 ```
 
-Package the VS Code extension with `cd vscode-extension && npx @vscode/vsce package`.
+Package the VS Code extension with `cd vscode-extension && npm install && npx vsce package`.
+That builds the Python wheel and puts it inside the `.vsix` first
+(`scripts/bundle-wheel.js`; set `PYTHON=` to pick the Python that builds it). The versions
+in `pyproject.toml` and `vscode-extension/package.json` must match. Its setup tests run
+with `node --test vscode-extension/test/*.test.js` (`AG_TEST_INSTALL=1` also installs the
+wheel into a fresh venv). See [PUBLISHING.md](PUBLISHING.md) for releasing to the
+Marketplace and PyPI.
 
 ## Development
 

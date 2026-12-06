@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "analysis-graph"
-version = "0.1.0"
+version = "0.2.0"
 description = "Wire Python files together on a graph-paper canvas inside Jupyter and VS Code notebooks."
 readme = "README.md"
 requires-python = ">=3.9"
@@ -12,6 +12,11 @@ license = { text = "MIT" }
 dependencies = ["anywidget>=0.9", "tornado>=6.1"]
 keywords = ["jupyter", "widget", "dataflow", "graph", "analysis", "notebook"]
 classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Intended Audience :: Science/Research",
+  "License :: OSI Approved :: MIT License",
+  "Operating System :: OS Independent",
+  "Topic :: Scientific/Engineering :: Information Analysis",
   "Framework :: Jupyter",
   "Framework :: Jupyter :: JupyterLab",
   "Programming Language :: Python :: 3",
@@ -37,4 +42,4 @@ testpaths = ["tests"]
 "jupyter-config/jupyter_server_config.d/analysis_graph.json" = "etc/jupyter/jupyter_server_config.d/analysis_graph.json"
 
 [tool.hatch.build.targets.sdist]
-exclude = ["jupyterlab-ext/node_modules", "vscode-extension/node_modules"]
+exclude = ["jupyterlab-ext/node_modules", "vscode-extension/node_modules", "vscode-extension/python", "*.vsix"]
