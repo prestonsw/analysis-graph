@@ -121,7 +121,8 @@ typo in a port name only shows up later as a broken wire. This is the format:
 
 `file` is relative to the graph file. `params` holds values for unwired inputs. Each input
 takes at most one wire; an output can feed any number of inputs. No cycles. `x`/`y` place
-the card (about 300 px wide, and up to 320 px tall with a plot showing). Lay cards out left
+the card (about 300 px wide, and up to 340 px tall with a plot showing). Optional `w`/`h`
+hold a card size set by dragging its corner on the canvas; leave them out to fit the content. Lay cards out left
 to right in data-flow order, with space between them.
 
 ## The diagram in README.md

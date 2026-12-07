@@ -122,8 +122,14 @@ The sidebar lists the `.py` files in the folder that holds the graph file.
   **Show in Jupyter file browser** (opens a browser tab with the file selected),
   **Show in Finder / File Explorer** (when the kernel runs on your computer, as it does in
   VS Code), **Open image in new browser tab**, or **Copy path**.
-* **Move around:** drag the paper to pan, Ctrl/⌘ + scroll (or the − / + buttons) to zoom,
-  **Fit** to frame everything. Double-click a node title to rename it.
+* **Move around:** swipe with two fingers on a trackpad (or drag the paper, or use the
+  mouse wheel) to pan in any direction. Pinch to zoom toward your fingers, or use
+  Ctrl/⌘ + scroll or the − / + buttons. **Fit** frames everything. Double-click a node
+  title to rename it.
+* **Card size:** drag a card's bottom corner to resize it; its outputs fill the space and
+  scroll. Double-click the corner to fit the content again. Cards never overlap: when one
+  grows (its outputs appear or open) or is dropped on another, the cards in the way move aside.
+* **More room:** click **Python files** to fold the file list away.
 * **Parallel:** steps that don't depend on each other run at the same time. The
   **Parallel** menu caps how many (see [Running in parallel](#running-in-parallel)).
 

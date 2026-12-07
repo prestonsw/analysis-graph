@@ -100,3 +100,24 @@ def test_save_source_refuses_when_file_changed_on_disk(tmp_path):
     assert (tmp_path / "a.py").read_text() == "def run():\n    return 2\n"
     send(w, type="save_source", file="../evil.py", code="x", base=None)
     assert w.notice["level"] == "error" and not (tmp_path.parent / "evil.py").exists()
+
+
+def test_card_size_is_saved_and_reset(tmp_path):
+    (tmp_path / "a.py").write_text("def run():\n    return 1\n")
+    (tmp_path / "b.py").write_text("def run():\n    return 2\n")
+    w = canvas(tmp_path / "x.graph.json")
+    send(w, type="add_file", file="a.py", x=0, y=0)
+    send(w, type="add_file", file="b.py", x=0, y=0)
+    # a corner drag sends the size; an overlap push moves several cards in one message
+    send(w, type="move", moves=[{"id": "a", "x": 0, "y": 0, "w": 400, "h": 300},
+                                {"id": "b", "x": 0, "y": 320}])
+    assert (w.nodes[0]["w"], w.nodes[0]["h"]) == (400, 300)
+    assert (w.nodes[1]["x"], w.nodes[1]["y"], w.nodes[1]["w"]) == (0, 320, None)
+
+    reopened = canvas(tmp_path / "x.graph.json")
+    assert (reopened.graph["a"].w, reopened.graph["a"].h) == (400, 300)
+    assert reopened.graph["b"].y == 320
+
+    send(reopened, type="move", moves=[{"id": "a", "x": 0, "y": 0, "w": None, "h": None}])
+    assert reopened.graph["a"].w is None
+    assert "w" not in reopened.graph["a"].to_dict()
