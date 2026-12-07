@@ -2,7 +2,7 @@
   "name": "analysis-graph",
   "displayName": "Analysis Graph",
   "description": "Open .graph.json files as an analysis-graph canvas in their own editor tab.",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "publisher": "prestonsw",
   "icon": "icon.png",
   "keywords": [
