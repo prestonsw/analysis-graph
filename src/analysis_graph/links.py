@@ -76,6 +76,47 @@ def reveal_in_file_manager(path: Path) -> None:
         subprocess.Popen([opener, str(target)], **quiet)
 
 
+def copy_png_to_clipboard(png: bytes) -> None:
+    """Put a PNG image on this computer's clipboard, so it can be pasted into other apps."""
+    import tempfile
+
+    quiet = {"stdout": subprocess.DEVNULL, "stderr": subprocess.PIPE}
+    with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as f:
+        f.write(png)
+        tmp = Path(f.name)
+    try:
+        if sys.platform == "darwin":
+            script = f'set the clipboard to (read (POSIX file "{tmp}") as «class PNGf»)'
+            cmd = ["osascript", "-e", script]
+        elif sys.platform.startswith("win"):
+            ps = ("Add-Type -AssemblyName System.Windows.Forms, System.Drawing; "
+                  f"$img = [System.Drawing.Image]::FromFile('{tmp}'); "
+                  "[System.Windows.Forms.Clipboard]::SetImage($img); $img.Dispose()")
+            cmd = ["powershell", "-NoProfile", "-STA", "-Command", ps]
+        elif shutil.which("wl-copy"):
+            cmd = ["wl-copy", "--type", "image/png"]
+        elif shutil.which("xclip"):
+            cmd = ["xclip", "-selection", "clipboard", "-t", "image/png", "-i", str(tmp)]
+        else:
+            raise OSError("No clipboard tool found (install wl-clipboard or xclip)")
+        if cmd[0] in ("wl-copy", "xclip"):
+            # these keep running to serve the clipboard, so don't wait for them to exit
+            with open(tmp, "rb") as src:
+                subprocess.Popen(cmd, stdin=src, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                 start_new_session=True)
+            return
+        done = subprocess.run(cmd, **quiet, timeout=20)
+        if done.returncode != 0:
+            raise OSError(f"Copying the image failed: {done.stderr.decode(errors='replace').strip()[:200]}")
+    finally:
+        if not sys.platform.startswith("linux"):
+            tmp.unlink(missing_ok=True)
+        else:
+            # xclip reads the file after we return; clean up a moment later
+            import threading
+            threading.Timer(10, lambda: tmp.unlink(missing_ok=True)).start()
+
+
 def display_path(path: Path, workspace: Path) -> str:
     """``path`` relative to the workspace when it is inside it, else absolute (posix)."""
     try:

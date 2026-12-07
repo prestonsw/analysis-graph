@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import contextlib
 import copy
+import subprocess
 import threading
 import traceback
 from pathlib import Path
@@ -103,7 +104,7 @@ class GraphWidget(anywidget.AnyWidget):
             self._syncing = False
             self.graph.lock.release()
 
-    _NO_FILE_LOCK = {"run", "source", "image", "reveal", "status_sync"}
+    _NO_FILE_LOCK = {"run", "source", "image", "image_data", "copy_image", "reveal", "status_sync"}
 
     def _catch_up(self) -> None:
         self._syncing = True
@@ -384,23 +385,49 @@ class GraphWidget(anywidget.AnyWidget):
     def _msg_remove(self, msg):
         self.graph.remove(msg["id"])
 
-    def _msg_image(self, msg):
-        """Send an output's image to the canvas's side panel: the saved PNG when there is one,
-        otherwise a fresh render of the in-memory figure."""
-        node_id, port = msg["id"], msg["port"]
-        node = self.graph.nodes[node_id]
+    def _image(self, node_id: str, port: str) -> tuple[str, Path | None]:
+        """An output's image as base64 PNG: the saved file when there is one, otherwise a
+        fresh render of the in-memory figure. Also returns the saved path, if any."""
+        if node_id not in self.graph.nodes:
+            raise GraphError(f"Unknown node {node_id!r}")
         path = self.graph.saved_file(node_id, port)
         if path is not None and path.suffix.lower() == ".png":
-            data = base64.b64encode(path.read_bytes()).decode()
-            file = links.display_path(path, self.graph.workspace)
-        else:
-            p = preview(self.graph.output(f"{node_id}.{port}"), dpi=110)
-            if p["kind"] != "png":
-                raise GraphError(f"{node_id}.{port} is not an image")
-            data, file = p["data"], None
+            return base64.b64encode(path.read_bytes()).decode(), path
+        p = preview(self.graph.output(f"{node_id}.{port}"), dpi=110)
+        if p["kind"] != "png":
+            raise GraphError(f"{node_id}.{port} is not an image")
+        return p["data"], None
+
+    def _msg_image(self, msg):
+        """Send an output's image to the canvas's side panel."""
+        node_id, port = msg["id"], msg["port"]
+        node = self.graph.nodes[node_id]
+        data, path = self._image(node_id, port)
+        file = links.display_path(path, self.graph.workspace) if path else None
         self.send({"type": "image", "id": node_id, "port": port, "label": node.label or node.id,
                    "file": file, "path": str(path) if path else None, "data": data,
                    "version": node.cache_key})
+
+    def _msg_image_data(self, msg):
+        """Full-size image for "Copy image": the canvas puts it on the clipboard itself."""
+        try:
+            data, _path = self._image(msg["id"], msg["port"])
+        except Exception as exc:  # the canvas is waiting for an answer either way
+            self.send({"type": "image_data", "req": msg.get("req"), "error": str(exc)})
+            return
+        self.send({"type": "image_data", "req": msg.get("req"), "data": data})
+
+    def _msg_copy_image(self, msg):
+        """Put an output's image on the computer's clipboard from Python, for when the canvas
+        can't (some VS Code and browser setups block clipboard images in web pages)."""
+        data, _path = self._image(msg["id"], msg["port"])
+        try:
+            links.copy_png_to_clipboard(base64.b64decode(data))
+        except (OSError, subprocess.SubprocessError) as exc:
+            self._notify(f"Couldn't copy the image: {exc}. Right-click it and use Show in "
+                         f"{links.file_manager_name()} instead.", "error")
+            return
+        self._notify(f"Copied {msg['id']}.{msg['port']} to the clipboard")
 
     def _msg_reveal(self, msg):
         """Show a node's file, a saved output, or a workspace file in the computer's file manager."""

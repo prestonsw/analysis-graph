@@ -259,7 +259,7 @@ function render({ model, el }) {
 
   // A plot opens in the side panel, like a .py file does.
   function imagePreview(p, nodeId, port) {
-    return h("img", { class: "ag-preview-img ag-clickable", src: `data:image/png;base64,${p.data}`, title: "Click to view. Right-click to find the file.",
+    return h("img", { class: "ag-preview-img ag-clickable", src: `data:image/png;base64,${p.data}`, title: "Click to view. Right-click to copy it.",
       onclick: (e) => { e.stopPropagation(); openCode({ id: nodeId, port }); } });
   }
 
@@ -321,8 +321,9 @@ function render({ model, el }) {
         h("summary", {}, keys.length ? `Outputs${st.duration != null ? ` · ${fmtDur(st.duration)}` : ""}` : "Printed output"));
       for (const k of keys) {
         const saved = st.files?.[k];
-        det.append(h("div", { class: "ag-preview", title: saved ? `Saved to ${saved.file}. Right-click to find it.` : null,
-          oncontextmenu: (e) => { e.stopPropagation(); if (saved) showMenu(e, { id: n.id, port: k }); } },
+        const isImg = previews[k].kind === "png";
+        det.append(h("div", { class: "ag-preview", title: saved ? `Saved to ${saved.file}. Right-click to copy or find it.` : isImg ? "Right-click to copy the image." : null,
+          oncontextmenu: (e) => { e.stopPropagation(); if (saved || isImg) showMenu(e, { id: n.id, port: k, image: isImg }); } },
           h("div", { class: "ag-preview-label" }, `${k} `, h("span", { class: "ag-type" }, previews[k].type)), previewEl(previews[k], n.id, k)));
       }
       if (st?.stdout) det.append(h("div", { class: "ag-preview" }, h("div", { class: "ag-preview-label" }, "printed"), h("pre", { class: "ag-preview-text ag-stdout" }, st.stdout)));
@@ -902,7 +903,7 @@ function render({ model, el }) {
     codeFile.textContent = msg.file || "Not saved to disk (shown from memory)";
     codeFile.title = msg.path || "";
     codeBody.replaceChildren(h("div", { class: "ag-image-view" },
-      h("img", { src: `data:image/png;base64,${msg.data}`, alt: `${msg.label} ${msg.port}`, oncontextmenu: (e) => { if (msg.file) showMenu(e, { id: msg.id, port: msg.port }); } })));
+      h("img", { src: `data:image/png;base64,${msg.data}`, alt: `${msg.label} ${msg.port}`, oncontextmenu: (e) => showMenu(e, { id: msg.id, port: msg.port, image: true }) })));
   }
 
   // Keep a plot in the panel current when its node re-runs.
@@ -1088,6 +1089,7 @@ function render({ model, el }) {
       renderNodes(); refreshViewedImage();
     } else if (msg?.type === "source") { onSourceSaved(msg); showSource(msg); }
     else if (msg?.type === "image") showImage(msg);
+    else if (msg?.type === "image_data") onImageData(msg);
   };
   codeFile.addEventListener("contextmenu", (e) => { if (viewing && (!viewing.port || status[viewing.id]?.files?.[viewing.port])) showMenu(e, viewing); });
 
@@ -1110,10 +1112,12 @@ function render({ model, el }) {
 
   function showMenu(e, target) {
     const tf = targetFile(target);
-    if (!tf) return;
+    const isImage = !!target.port && (target.image || tf?.image);
+    if (!tf && !isImage) return;
     e.preventDefault(); e.stopPropagation();
     const items = [];
-    if (host() === "jupyterlab") {
+    if (isImage) items.push(["Copy image", () => copyImage(target)]);
+    if (!tf) {} else if (host() === "jupyterlab") {
       // A tab in JupyterLab: open files and show them in the file browser of the same window.
       const sp = serverPath(tf.file);
       if (sp) {
@@ -1127,13 +1131,16 @@ function render({ model, el }) {
       const tree = jupyterTreeUrl(tf.file);
       if (tree) items.push(["Show in Jupyter file browser", () => window.open(tree, "_blank", "noopener")]);
     }
-    items.push([`Show in ${model.get("file_manager") || "file manager"}`, () => model.send({ type: "reveal", ...target })]);
-    if (tf.image && host() !== "jupyterlab" && host() !== "vscode") {
-      const url = jupyterFilesUrl(tf.file, tf.version);
-      if (url) items.push(["Open image in new browser tab", () => window.open(url, "_blank", "noopener")]);
+    if (tf) {
+      items.push([`Show in ${model.get("file_manager") || "file manager"}`, () => model.send({ type: "reveal", id: target.id, port: target.port, file: target.file })]);
+      if (tf.image && host() !== "jupyterlab" && host() !== "vscode") {
+        const url = jupyterFilesUrl(tf.file, tf.version);
+        if (url) items.push(["Open image in new browser tab", () => window.open(url, "_blank", "noopener")]);
+      }
+      items.push(["Copy path", () => copyText(absolutePath(tf.file), "Path copied")]);
     }
-    items.push(["Copy path", () => copyText(absolutePath(tf.file), "Path copied")]);
-    menu.replaceChildren(h("div", { class: "ag-menu-file", title: tf.file }, tf.file.split("/").pop()),
+    const name = tf ? tf.file : `${target.id}.${target.port}`;
+    menu.replaceChildren(h("div", { class: "ag-menu-file", title: tf ? tf.file : "Not saved to disk" }, name.split("/").pop()),
       ...items.map(([label, fn]) => h("button", { class: "ag-menu-item", role: "menuitem",
         onclick: (ev) => { ev.stopPropagation(); hideMenu(); fn(); } }, label)));
     menu.classList.add("ag-show");
@@ -1151,6 +1158,37 @@ function render({ model, el }) {
   document.addEventListener("pointerdown", onDocDown, true);
   document.addEventListener("keydown", onMenuKey, true);
   viewport.addEventListener("wheel", hideMenu, { passive: true });
+
+  // Copy a plot as a PNG, to paste into Slack, a doc or an email. The browser's clipboard is
+  // tried first (with the full-size image from Python); where a page may not put images on
+  // the clipboard (some VS Code and browser setups), Python copies it on the computer instead.
+  const imageRequests = new Map(); // req -> resolve
+  let imageReq = 0;
+  function fetchImage(target) {
+    const req = ++imageReq;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => { imageRequests.delete(req); reject(new Error("timed out")); }, 15000);
+      imageRequests.set(req, (msg) => { clearTimeout(timer); msg.error ? reject(new Error(msg.error)) : resolve(msg.data); });
+      model.send({ type: "image_data", id: target.id, port: target.port, req });
+    });
+  }
+  function onImageData(msg) {
+    const done = imageRequests.get(msg.req);
+    if (done) { imageRequests.delete(msg.req); done(msg); }
+  }
+  const pngBlob = (b64) => new Blob([Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))], { type: "image/png" });
+
+  async function copyImage(target) {
+    flash("Copying image…");
+    try {
+      if (!navigator.clipboard?.write || typeof ClipboardItem === "undefined") throw new Error("no clipboard API");
+      // A promise inside the ClipboardItem keeps the click's permission while Python answers.
+      await navigator.clipboard.write([new ClipboardItem({ "image/png": fetchImage(target).then(pngBlob) })]);
+      flash("Image copied");
+    } catch (err) {
+      model.send({ type: "copy_image", id: target.id, port: target.port }); // Python says how it went
+    }
+  }
 
   async function copyText(text, done) {
     try { await navigator.clipboard.writeText(text); flash(done); }

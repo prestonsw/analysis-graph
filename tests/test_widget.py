@@ -168,3 +168,61 @@ def test_outside_change_clears_undo(tmp_path):
     send(w, type="undo")  # catches up with the file first, so there is nothing left to undo
     assert w.notice["text"] == "Nothing to undo"
     assert w.graph["a"].x == 500
+
+
+def test_copy_image(tmp_path, monkeypatch):
+    import base64
+    from analysis_graph import links
+
+    png = b"\x89PNG\r\n\x1a\nfake"
+
+    class Pic:
+        def _repr_png_(self):
+            return png
+
+    (tmp_path / "p.py").write_text("def run():\n    return {'pic': 1}\n")
+    w = canvas(tmp_path / "x.graph.json")
+    send(w, type="add_file", file="p.py", x=0, y=0)
+    w.graph.nodes["p"].outputs = {"pic": Pic()}
+    w.graph.nodes["p"].state = "done"
+    sent = []
+    monkeypatch.setattr(w, "send", lambda m: sent.append(m))
+
+    send(w, type="image_data", id="p", port="pic", req=7)
+    assert sent[-1] == {"type": "image_data", "req": 7, "data": base64.b64encode(png).decode()}
+    send(w, type="image_data", id="nope", port="pic", req=8)
+    assert sent[-1]["req"] == 8 and "error" in sent[-1]
+
+    copied = []
+    monkeypatch.setattr(links, "copy_png_to_clipboard", copied.append)
+    send(w, type="copy_image", id="p", port="pic")
+    assert copied == [png]
+    assert w.notice["text"] == "Copied p.pic to the clipboard"
+
+    def fail(_png):
+        raise OSError("No clipboard tool found")
+    monkeypatch.setattr(links, "copy_png_to_clipboard", fail)
+    send(w, type="copy_image", id="p", port="pic")
+    assert w.notice["level"] == "error" and "No clipboard tool" in w.notice["text"]
+
+
+def test_clipboard_tool_is_called(tmp_path, monkeypatch):
+    import sys
+    import time
+    from analysis_graph import links
+
+    if not sys.platform.startswith("linux"):
+        return
+    out = tmp_path / "got.png"
+    tool = tmp_path / "xclip"
+    tool.write_text(f"#!/bin/sh\necho \"$@\" > {tmp_path}/args\ncat > {out}\n")
+    tool.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}:/usr/bin:/bin")
+    monkeypatch.setattr(links.shutil, "which", lambda name: str(tool) if name == "xclip" else None)
+    links.copy_png_to_clipboard(b"PNGDATA")
+    for _ in range(50):
+        if out.exists() and out.read_bytes():
+            break
+        time.sleep(0.05)
+    assert out.read_bytes() == b"PNGDATA"
+    assert "-t image/png" in (tmp_path / "args").read_text()
