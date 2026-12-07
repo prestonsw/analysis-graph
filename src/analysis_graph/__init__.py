@@ -15,7 +15,7 @@ from .spec import NodeSpec, parse_file, parse_source
 
 __all__ = ["Graph", "GraphError", "Node", "Edge", "NodeSpec", "parse_file", "parse_source",
            "canvas", "GraphWidget", "Snowflake", "SnowflakeError", "snowflake"]
-__version__ = "0.3.0"
+__version__ = "0.3.1"
 
 
 def canvas(path: str | Path = "analysis.graph.json", workspace: str | Path | None = None,
