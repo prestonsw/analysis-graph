@@ -118,6 +118,10 @@ The sidebar lists the `.py` files in the folder that holds the graph file.
   instead of overwriting. **Copy** copies the code, ↻ re-reads it from disk, × closes it.
 * **View a plot:** click a plot on a card to see it full size in the same panel. It
   updates when the step re-runs.
+* **Copy a plot:** right-click a plot on a card (or in the side panel) and pick
+  **Copy image**, then paste it into Slack, a doc, an email or a slide. Where the page
+  isn't allowed to put images on the clipboard, Python copies it on your computer instead
+  (on Linux that needs `wl-clipboard` or `xclip`).
 * **Find a file:** right-click a card, a sidebar file, or a saved output for
   **Show in Jupyter file browser** (opens a browser tab with the file selected),
   **Show in Finder / File Explorer** (when the kernel runs on your computer, as it does in
