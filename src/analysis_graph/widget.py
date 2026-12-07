@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import copy
 import threading
 import traceback
 from pathlib import Path
@@ -46,6 +47,9 @@ class GraphWidget(anywidget.AnyWidget):
         self.autosave = autosave
         self._syncing = False
         self._notice_seq = 0
+        # Undo/redo (Ctrl/⌘+Z on the canvas): snapshots of the graph before each edit.
+        self._undo: list[tuple[str, dict]] = []
+        self._redo: list[tuple[str, dict]] = []
         self._preview_cache: dict[str, tuple] = {}  # node id -> (result key, previews)
         try:
             self.jupyter_roots = links.jupyter_roots(self.graph.workspace, links.jupyter_servers())
@@ -88,6 +92,7 @@ class GraphWidget(anywidget.AnyWidget):
             self._syncing = True
             changed = self.graph.sync_from_disk()
             if changed:
+                self._forget_history()
                 self._notify_outside_change()
             if files:
                 found = self.graph.python_files()
@@ -104,6 +109,7 @@ class GraphWidget(anywidget.AnyWidget):
         self._syncing = True
         try:
             if self.graph.sync_from_disk():
+                self._forget_history()
                 self._notify_outside_change()
         except Exception:
             traceback.print_exc()
@@ -282,12 +288,65 @@ class GraphWidget(anywidget.AnyWidget):
                 else contextlib.nullcontext()
             with self.graph.lock, file_lock:
                 self._catch_up()
+                kind = msg.get("type")
+                undoable = kind in self._UNDOABLE and not msg.get("auto")
+                before = self._snapshot() if undoable else None
                 handler(msg)
+                if kind == "move" and msg.get("auto"):
+                    self._carry_auto_moves(msg)
+                if undoable and self._snapshot() != before:
+                    self._undo.append((self._UNDOABLE[kind], before))
+                    del self._undo[:-self._HISTORY]
+                    self._redo.clear()
         except GraphError as exc:
             self._notify(str(exc), "error")
         except Exception as exc:  # keep the canvas alive on unexpected errors
             traceback.print_exc()
             self._notify(f"{type(exc).__name__}: {exc}", "error")
+
+    # what each edit is called in the "Undid …" notice
+    _UNDOABLE = {"move": "move", "add_file": "add", "upload": "add", "remove": "remove",
+                 "connect": "connect", "disconnect": "disconnect", "set_param": "value change",
+                 "rename": "rename", "skip": "skip"}
+    _HISTORY = 200
+
+    def _snapshot(self) -> dict:
+        return copy.deepcopy(self.graph.to_dict())  # params dicts are shared with the nodes
+
+    def _forget_history(self) -> None:
+        # The graph file changed outside the canvas: restoring an older snapshot would undo
+        # that work too, so start the history again from here.
+        self._undo.clear()
+        self._redo.clear()
+
+    def _carry_auto_moves(self, msg) -> None:
+        # The canvas moves cards aside by itself when one grows. Those moves aren't steps to
+        # undo, so write them into the history too: undoing something else keeps them.
+        moves = {m["id"]: m for m in msg.get("moves", [msg]) if "id" in m}
+        for _label, snap in self._undo + self._redo:
+            for n in snap["nodes"]:
+                m = moves.get(n["id"])
+                if m:
+                    n["x"], n["y"] = float(m["x"]), float(m["y"])
+
+    def _msg_undo(self, _msg):
+        self._step_history(self._undo, self._redo, "Undid", "Nothing to undo")
+
+    def _msg_redo(self, _msg):
+        self._step_history(self._redo, self._undo, "Redid", "Nothing to redo")
+
+    def _step_history(self, source, dest, verb, empty):
+        if not source:
+            self._notify(empty)
+            return
+        label, snapshot = source.pop()
+        dest.append((label, self._snapshot()))
+        # node files in a snapshot are relative to the workspace, so apply it as if from there
+        self.graph._apply(snapshot, self.graph.workspace / "_")
+        self.graph._emit(None)
+        self._push_structure()
+        self._autosave()
+        self._notify(f"{verb} {label}")
 
     def _msg_move(self, msg):
         for item in msg.get("moves", [msg]):

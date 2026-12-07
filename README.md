@@ -130,6 +130,9 @@ The sidebar lists the `.py` files in the folder that holds the graph file.
   scroll. Double-click the corner to fit the content again. Cards never overlap: when one
   grows (its outputs appear or open) or is dropped on another, the cards in the way move aside.
 * **More room:** click **Python files** to fold the file list away.
+* **Undo:** Ctrl/⌘ + Z undoes the last change on the canvas (adding, removing, moving or
+  resizing cards, wires, values, renames, skips); Ctrl/⌘ + Shift + Z redoes it. A change
+  made outside the canvas (the terminal, Claude) starts the history again.
 * **Parallel:** steps that don't depend on each other run at the same time. The
   **Parallel** menu caps how many (see [Running in parallel](#running-in-parallel)).
 

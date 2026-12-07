@@ -138,8 +138,8 @@ function render({ model, el }) {
     fileFilter,
     fileList,
     h("div", { class: "ag-hint" }, inVSCode()
-      ? "Drag a file onto the grid. To drop .py files from VS Code's Explorer or your computer, hold Shift as you drop. Drag from an output ● to an input ● to connect. Select cards (Shift-click for more) and press S to skip them in runs."
-      : "Drag a file onto the grid, or drop .py files from your computer. Drag from an output ● to an input ● to connect. Select cards (Shift-click for more) and press S to skip them in runs."));
+      ? "Drag a file onto the grid. To drop .py files from VS Code's Explorer or your computer, hold Shift as you drop. Drag from an output ● to an input ● to connect. Select cards (Shift-click for more) and press S to skip them in runs. Ctrl/⌘+Z undoes."
+      : "Drag a file onto the grid, or drop .py files from your computer. Drag from an output ● to an input ● to connect. Select cards (Shift-click for more) and press S to skip them in runs. Ctrl/⌘+Z undoes."));
 
   // Edges live in a full-size SVG behind the nodes, drawn in world coordinates through a
   // transformed <g>. (A tiny overflow:visible SVG inside the transformed world gets clipped
@@ -456,11 +456,12 @@ function render({ model, el }) {
     return p ? { ...n, ...p } : n;
   }
 
-  function commitMoves(moves) {
+  // auto: a move the canvas made itself (making room for a grown card), which undo skips over
+  function commitMoves(moves, auto = false) {
     if (!moves.length) return;
     const t = performance.now();
     for (const m of moves) pendingPos.set(m.id, { ...(pendingPos.get(m.id) || {}), ...m, t });
-    model.send({ type: "move", moves });
+    model.send({ type: "move", moves, ...(auto ? { auto: true } : {}) });
     renderNodes();
   }
 
@@ -489,7 +490,7 @@ function render({ model, el }) {
       sizesSeen = true;
       const first = new Set(grown), last = new Set(arrived);
       grown.clear(); arrived.clear();
-      commitMoves(resolveOverlaps(first, last));
+      commitMoves(resolveOverlaps(first, last), true);
     });
   }
 
@@ -761,6 +762,21 @@ function render({ model, el }) {
     }
     return false;
   }
+
+  // Ctrl/⌘+Z undoes the last change to the graph; Ctrl/⌘+Shift+Z (or Ctrl+Y) redoes it.
+  // Typing in a box keeps the browser's own undo.
+  root.addEventListener("keydown", (e) => {
+    if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+    if (e.target.closest?.("input, textarea, select, [contenteditable]")) return;
+    const k = e.key.toLowerCase();
+    const redo = (k === "z" && e.shiftKey) || (k === "y" && !e.metaKey);
+    if (k !== "z" && !redo) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (drag) return;
+    pendingPos.clear(); // let the restored positions show
+    model.send({ type: redo ? "redo" : "undo" });
+  });
 
   viewport.addEventListener("keydown", (e) => {
     if ((e.key === "s" || e.key === "S") && !e.ctrlKey && !e.metaKey && !e.altKey && selected.size) {

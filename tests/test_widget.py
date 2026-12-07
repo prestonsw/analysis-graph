@@ -121,3 +121,50 @@ def test_card_size_is_saved_and_reset(tmp_path):
     send(reopened, type="move", moves=[{"id": "a", "x": 0, "y": 0, "w": None, "h": None}])
     assert reopened.graph["a"].w is None
     assert "w" not in reopened.graph["a"].to_dict()
+
+
+def test_undo_and_redo(tmp_path):
+    (tmp_path / "a.py").write_text("def run(n=2):\n    return {'v': n * 10}\n")
+    (tmp_path / "b.py").write_text("def run(v):\n    return v + 1\n")
+    w = canvas(tmp_path / "x.graph.json")
+    send(w, type="add_file", file="a.py", x=0, y=0)
+    send(w, type="add_file", file="b.py", x=300, y=0)
+    send(w, type="connect", source="a", source_port="v", target="b", target_port="v")
+    send(w, type="set_param", id="a", name="n", value="5")
+    send(w, type="move", id="b", x=320, y=40)
+    send(w, type="move", moves=[{"id": "a", "x": 0, "y": 200}], auto=True)  # canvas making room: not undoable
+
+    send(w, type="undo")  # the drag of b
+    assert (w.graph["b"].x, w.graph["b"].y) == (300, 0)
+    assert w.graph["a"].y == 200
+    send(w, type="undo")  # the value
+    assert w.graph["a"].params == {}
+    send(w, type="undo")  # the wire
+    assert w.graph.edges == []
+    send(w, type="redo")
+    assert len(w.graph.edges) == 1
+    send(w, type="undo")
+    send(w, type="undo")  # adding b
+    assert list(w.graph.nodes) == ["a"]
+    assert '"b"' not in (tmp_path / "x.graph.json").read_text()  # autosaved
+    send(w, type="redo")
+    assert list(w.graph.nodes) == ["a", "b"]
+    assert w.notice["text"] == "Redid add"
+
+    send(w, type="remove", id="b")
+    send(w, type="redo")  # a new edit clears what could be redone
+    assert w.notice["text"] == "Nothing to redo"
+    send(w, type="undo")
+    assert "b" in w.graph.nodes
+
+
+def test_outside_change_clears_undo(tmp_path):
+    (tmp_path / "a.py").write_text("def run():\n    return 1\n")
+    w = canvas(tmp_path / "x.graph.json")
+    send(w, type="add_file", file="a.py", x=0, y=0)
+    other = Graph.load(tmp_path / "x.graph.json")
+    other.nodes["a"].x = 500
+    other.save()
+    send(w, type="undo")  # catches up with the file first, so there is nothing left to undo
+    assert w.notice["text"] == "Nothing to undo"
+    assert w.graph["a"].x == 500
