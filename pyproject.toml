@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "analysis-graph"
-version = "0.3.1"
+version = "0.3.2"
 description = "Wire Python files together on a graph-paper canvas inside Jupyter and VS Code notebooks."
 readme = "README.md"
 requires-python = ">=3.9"
