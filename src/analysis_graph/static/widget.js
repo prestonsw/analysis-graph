@@ -92,7 +92,10 @@ function render({ model, el }) {
       if (pendingFit) { pendingFit = false; fit(); } else drawEdges();
     });
   }
-  const ro = new ResizeObserver(() => scheduleLayout());
+  const ro = new ResizeObserver((entries) => {
+    for (const en of entries) if (en.target.dataset?.id) noteCardSize(en.target);
+    scheduleLayout();
+  });
   // Card status. Python sends the whole thing when cards are added or removed (change:status),
   // and otherwise only the cards that changed (a "status" message), so it is kept here.
   let status = model.get("status") || {};
@@ -118,8 +121,20 @@ function render({ model, el }) {
 
   const fileFilter = h("input", { class: "ag-filter", placeholder: "Filter files…", oninput: () => renderFiles() });
   const fileList = h("div", { class: "ag-files" });
+  // The file list folds away to a thin strip, for more room on the canvas. Remembered per browser.
+  const SIDE_KEY = "analysis-graph:files-collapsed";
+  const sideToggle = h("button", { class: "ag-side-title", title: "Hide or show the file list", "aria-expanded": "true",
+    onclick: () => setSidebar(!sidebar.classList.contains("ag-collapsed")) },
+    h("span", { class: "ag-chevron" }, "▾"), h("span", { class: "ag-side-label" }, "Python files"));
+  function setSidebar(collapsed, remember = true) {
+    sidebar.classList.toggle("ag-collapsed", collapsed);
+    sideToggle.setAttribute("aria-expanded", String(!collapsed));
+    sideToggle.title = collapsed ? "Show the Python files" : "Hide the file list";
+    if (remember) try { localStorage.setItem(SIDE_KEY, collapsed ? "1" : "0"); } catch {}
+    scheduleLayout();
+  }
   const sidebar = h("div", { class: "ag-sidebar" },
-    h("div", { class: "ag-side-title" }, "Python files"),
+    sideToggle,
     fileFilter,
     fileList,
     h("div", { class: "ag-hint" }, inVSCode()
@@ -152,6 +167,7 @@ function render({ model, el }) {
       h("button", { class: "ag-btn ag-icon", title: "Close (Esc)", onclick: () => closeCode() }, "×")),
     codeBody);
   const body = h("div", { class: "ag-body" }, sidebar, viewport, codePanel);
+  try { if (localStorage.getItem(SIDE_KEY) === "1") setSidebar(true, false); } catch {}
   const root = h("div", { class: "ag-root" }, toolbar, body);
   el.append(root);
 
@@ -176,7 +192,7 @@ function render({ model, el }) {
     const cx = clientX ?? r.left + r.width / 2;
     const cy = clientY ?? r.top + r.height / 2;
     const before = toWorld(cx, cy);
-    view.z = Math.min(2.5, Math.max(0.25, view.z * factor));
+    view.z = Math.min(3, Math.max(0.15, view.z * factor));
     view.x = cx - r.left - before.x * view.z;
     view.y = cy - r.top - before.y * view.z;
     applyView();
@@ -186,7 +202,7 @@ function render({ model, el }) {
     const nodes = model.get("nodes");
     if (!nodes.length) return;
     let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-    for (const n of nodes) {
+    for (const n of nodes.map(placed)) {
       const ne = nodeEls.get(n.id)?.el;
       const w = ne ? ne.offsetWidth : 240, hh = ne ? ne.offsetHeight : 120;
       minX = Math.min(minX, n.x); minY = Math.min(minY, n.y);
@@ -194,7 +210,7 @@ function render({ model, el }) {
     }
     const r = viewport.getBoundingClientRect();
     const pad = 40;
-    view.z = Math.min(1.25, Math.max(0.25, Math.min((r.width - 2 * pad) / (maxX - minX), (r.height - 2 * pad) / (maxY - minY))));
+    view.z = Math.min(1.25, Math.max(0.15, Math.min((r.width - 2 * pad) / (maxX - minX), (r.height - 2 * pad) / (maxY - minY))));
     view.x = (r.width - (maxX - minX) * view.z) / 2 - minX * view.z;
     view.y = (r.height - (maxY - minY) * view.z) / 2 - minY * view.z;
     applyView();
@@ -311,10 +327,14 @@ function render({ model, el }) {
       }
       if (st?.stdout) det.append(h("div", { class: "ag-preview" }, h("div", { class: "ag-preview-label" }, "printed"), h("pre", { class: "ag-preview-text ag-stdout" }, st.stdout)));
       det.addEventListener("toggle", () => outputsOpen.set(n.id, det.open));
-      for (const evName of ["pointerdown", "wheel"]) det.addEventListener(evName, (e) => e.stopPropagation());
+      det.addEventListener("pointerdown", (e) => e.stopPropagation());
       card.append(det);
     }
 
+    for (const corner of ["bl", "br"]) {
+      card.append(h("div", { class: `ag-resize ag-resize-${corner}`, "data-corner": corner, title: "Drag to resize. Double-click to fit the content again.",
+        ondblclick: (e) => { e.stopPropagation(); commitMoves([{ id: n.id, x: n.x, y: n.y, w: null, h: null }]); } }));
+    }
     card.addEventListener("pointerdown", (e) => startNodeDrag(e, n.id));
     card.addEventListener("contextmenu", (e) => showMenu(e, { id: n.id }));
     if (viewing?.id === n.id) card.classList.add("ag-viewing");
@@ -391,7 +411,7 @@ function render({ model, el }) {
     const seen = new Set();
     for (const n of nodes) {
       seen.add(n.id);
-      const { x, y, ...rest } = n;
+      const { x, y, w, h: ht, ...rest } = n;
       const portsConn = n.inputs.map((p) => connected.has(`${n.id}.${p.name}`));
       const isLeaf = !model.get("edges").some((e) => e.source === n.id);
       let entry = nodeEls.get(n.id);
@@ -406,9 +426,13 @@ function render({ model, el }) {
         nodeEls.set(n.id, entry);
       }
       entry.st = st; entry.stSig = stSig;
-      if (!(drag && drag.kind === "node" && drag.id === n.id)) {
-        entry.el.style.left = `${x}px`;
-        entry.el.style.top = `${y}px`;
+      if (!(drag && (drag.kind === "node" || drag.kind === "resize") && drag.id === n.id)) {
+        const p = placed(n);
+        entry.el.style.left = `${p.x}px`;
+        entry.el.style.top = `${p.y}px`;
+        entry.el.style.width = p.w ? `${p.w}px` : "";
+        entry.el.style.height = p.h ? `${p.h}px` : "";
+        entry.el.classList.toggle("ag-sized", !!p.h);
       }
     }
     for (const [id, entry] of nodeEls) if (!seen.has(id)) { ro.unobserve(entry.el); entry.el.remove(); nodeEls.delete(id); selected.delete(id); }
@@ -417,6 +441,90 @@ function render({ model, el }) {
     empty.style.display = nodes.length ? "none" : "flex";
     if (firstLayout && nodes.length) { firstLayout = false; pendingFit = true; }
     scheduleLayout();
+  }
+
+  // ------------------------------------------------------------ no overlaps
+  // Positions and sizes sent to Python but not yet echoed back, so a status update in between
+  // doesn't flick a card back to where it was.
+  const pendingPos = new Map(); // id -> { x, y, w?, h?, t }
+  function placed(n) {
+    const p = pendingPos.get(n.id);
+    if (p && (performance.now() - p.t > 4000 || (p.x === n.x && p.y === n.y && (!("w" in p) || (p.w || null) === (n.w || null)) && (!("h" in p) || (p.h || null) === (n.h || null))))) {
+      pendingPos.delete(n.id);
+      return n;
+    }
+    return p ? { ...n, ...p } : n;
+  }
+
+  function commitMoves(moves) {
+    if (!moves.length) return;
+    const t = performance.now();
+    for (const m of moves) pendingPos.set(m.id, { ...(pendingPos.get(m.id) || {}), ...m, t });
+    model.send({ type: "move", moves });
+    renderNodes();
+  }
+
+  // Cards grow when outputs appear or open, and cards can be dropped or resized onto others.
+  // Whenever a card's size changes, the cards it now covers are pushed out of its way.
+  const cardSizes = new Map(); // id -> "w×h" last measured
+  const grown = new Set(), arrived = new Set();
+  let overlapsQueued = false, sizesSeen = false;
+  function noteCardSize(card) {
+    if (!card.offsetWidth) return; // hidden notebook output: nothing to measure yet
+    const id = card.dataset.id, size = `${card.offsetWidth}x${card.offsetHeight}`;
+    if (cardSizes.get(id) === size) return;
+    // a card added after the first layout looks for a free spot itself; others push neighbours away
+    (cardSizes.has(id) || !sizesSeen ? grown : arrived).add(id);
+    cardSizes.set(id, size);
+    queueOverlaps();
+  }
+  function queueOverlaps() {
+    if (overlapsQueued) return;
+    overlapsQueued = true;
+    requestAnimationFrame(() => {
+      overlapsQueued = false;
+      if (drag && (drag.kind === "node" || drag.kind === "resize")) return; // onUp queues again
+      if (!grown.size && !arrived.size) return;
+      if (!viewport.isConnected || viewport.clientWidth === 0) return;
+      sizesSeen = true;
+      const first = new Set(grown), last = new Set(arrived);
+      grown.clear(); arrived.clear();
+      commitMoves(resolveOverlaps(first, last));
+    });
+  }
+
+  // Lay cards down one at a time: those in `first` (they just grew), then the rest from top to
+  // bottom, then those in `last` (just dropped or added). A card that covers one already laid
+  // down moves the shortest way out from under it, onto the grid with a gap.
+  function resolveOverlaps(first, last) {
+    const GAP = GRID;
+    const rects = [];
+    for (const n of model.get("nodes")) {
+      const el = nodeEls.get(n.id)?.el;
+      if (!el || !el.offsetWidth) continue;
+      const p = placed(n);
+      rects.push({ id: n.id, x: p.x, y: p.y, x0: p.x, y0: p.y, w: el.offsetWidth, h: el.offsetHeight });
+    }
+    const rank = (r) => (first.has(r.id) ? 0 : last.has(r.id) ? 2 : 1);
+    rects.sort((a, b) => rank(a) - rank(b) || a.y - b.y || a.x - b.x);
+    const down = [];
+    const hits = (a, b) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+    for (const r of rects) {
+      for (let tries = 0; tries < 200; tries++) {
+        const o = down.find((d) => hits(r, d));
+        if (!o) break;
+        const moves = [
+          ["x", o.x + o.w + GAP - r.x], ["y", o.y + o.h + GAP - r.y],
+          ["x", o.x - GAP - r.w - r.x], ["y", o.y - GAP - r.h - r.y],
+        ];
+        // after a few tries only push down, so a card squeezed between two others can't bounce forever
+        const [axis, dist] = tries < 6 ? moves.reduce((a, b) => (Math.abs(b[1]) < Math.abs(a[1]) ? b : a)) : moves[1];
+        const v = r[axis] + dist;
+        r[axis] = dist > 0 ? Math.ceil(v / GRID) * GRID : Math.floor(v / GRID) * GRID;
+      }
+      down.push(r);
+    }
+    return rects.filter((r) => r.x !== r.x0 || r.y !== r.y0).map((r) => ({ id: r.id, x: r.x, y: r.y }));
   }
 
   // ------------------------------------------------------------ edges
@@ -475,14 +583,33 @@ function render({ model, el }) {
     if (e.button !== 0) return;
     const handle = e.target.closest(".ag-handle");
     if (handle) return startWire(e, handle);
+    const corner = e.target.closest(".ag-resize");
+    if (corner) return startResize(e, id, corner.dataset.corner);
     if (e.target.closest("button, input, details")) return;
     e.stopPropagation();
-    const n = model.get("nodes").find((m) => m.id === id);
+    const n = placed(model.get("nodes").find((m) => m.id === id));
     const p = toWorld(e.clientX, e.clientY);
     drag = { kind: "node", id, dx: p.x - n.x, dy: p.y - n.y, x: n.x, y: n.y, moved: false, additive: e.shiftKey || e.ctrlKey || e.metaKey };
     viewport.focus({ preventScroll: true });
     nodeEls.get(id).el.classList.add("ag-dragging");
     selectedEdge = null;
+  }
+
+  const MIN_W = 180;
+  function startResize(e, id, corner) {
+    e.stopPropagation();
+    e.preventDefault();
+    const n = model.get("nodes").find((m) => m.id === id);
+    const card = nodeEls.get(id)?.el;
+    if (!n || !card) return;
+    const p = placed(n);
+    // The card can't get shorter than its header and ports; the outputs area scrolls instead.
+    const res = card.querySelector(":scope > .ag-results");
+    const minH = Math.max(60, card.offsetHeight - (res ? res.offsetHeight - 40 : 0));
+    drag = { kind: "resize", id, corner, sx: e.clientX, sy: e.clientY, x0: p.x, y: p.y, w0: card.offsetWidth, h0: card.offsetHeight,
+      minH: Math.min(minH, card.offsetHeight), x: p.x, w: card.offsetWidth, h: card.offsetHeight, moved: false };
+    card.classList.add("ag-resizing");
+    viewport.focus({ preventScroll: true });
   }
 
   function startWire(e, handle) {
@@ -527,6 +654,19 @@ function render({ model, el }) {
       const ne = nodeEls.get(drag.id)?.el;
       if (ne) { ne.style.left = `${drag.x}px`; ne.style.top = `${drag.y}px`; }
       moveEdgesOf(drag.id);
+    } else if (drag.kind === "resize") {
+      const d = drag;
+      const dx = (e.clientX - d.sx) / view.z, dy = (e.clientY - d.sy) / view.z;
+      d.w = Math.max(MIN_W, snap(d.w0 + (d.corner === "bl" ? -dx : dx)));
+      d.h = Math.max(d.minH, snap(d.h0 + dy));
+      d.x = d.corner === "bl" ? d.x0 + d.w0 - d.w : d.x0;
+      d.moved = true;
+      const ne = nodeEls.get(d.id)?.el;
+      if (ne) {
+        ne.style.left = `${d.x}px`; ne.style.width = `${d.w}px`; ne.style.height = `${d.h}px`;
+        ne.classList.add("ag-sized");
+      }
+      moveEdgesOf(d.id);
     } else if (drag.kind === "wire") {
       drag.to = toWorld(e.clientX, e.clientY);
       for (const el of root.querySelectorAll(".ag-handle.ag-target")) el.classList.remove("ag-target");
@@ -540,15 +680,24 @@ function render({ model, el }) {
     if (!drag) return;
     const d = drag;
     drag = null;
+    queueOverlaps(); // sizes that changed during the drag
     viewport.classList.remove("ag-panning");
     if (d.kind === "node") {
       nodeEls.get(d.id)?.el.classList.remove("ag-dragging");
-      if (d.moved) model.send({ type: "move", id: d.id, x: d.x, y: d.y });
-      else {
+      if (d.moved) {
+        // the dropped card keeps its spot unless it lands on another card; then it slides to the nearest gap
+        pendingPos.set(d.id, { ...(pendingPos.get(d.id) || {}), x: d.x, y: d.y, t: performance.now() });
+        const nudged = resolveOverlaps(new Set(), new Set([d.id]));
+        const mine = nudged.find((m) => m.id === d.id);
+        commitMoves([{ id: d.id, x: mine?.x ?? d.x, y: mine?.y ?? d.y }, ...nudged.filter((m) => m !== mine)]);
+      } else {
         select(d.id, d.additive); // a click (no drag) selects the card
         // a plain click on a card also reads its code
         if (!d.additive && !e.target.closest?.(".ag-node-head")) openCode({ id: d.id });
       }
+    } else if (d.kind === "resize") {
+      nodeEls.get(d.id)?.el.classList.remove("ag-resizing");
+      if (d.moved) commitMoves([{ id: d.id, x: d.x, y: d.y, w: d.w, h: d.h }]);
     } else if (d.kind === "pan") {
       if (!d.moved && selected.size) select(null, false); // click on empty paper clears it
     } else if (d.kind === "wire") {
@@ -569,16 +718,49 @@ function render({ model, el }) {
   // with its own transform instead, so undo any native scrolling.
   viewport.addEventListener("scroll", () => { viewport.scrollLeft = 0; viewport.scrollTop = 0; });
 
+  // Trackpads: pinch zooms toward the fingers (browsers send it as a wheel event with ctrlKey
+  // set), and a two-finger swipe pans in any direction. Mouse wheels pan up and down, Shift+wheel
+  // pans sideways, and Ctrl/⌘+wheel zooms.
   viewport.addEventListener("wheel", (e) => {
+    if (e.target.closest?.(".ag-node") && !e.ctrlKey && !e.metaKey && scrollsInside(e)) return; // scroll the output instead
+    e.preventDefault();
+    const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? viewport.clientHeight : 1; // lines or pages to pixels
+    const dx = e.deltaX * unit, dy = e.deltaY * unit;
     if (e.ctrlKey || e.metaKey) {
-      e.preventDefault();
-      zoomAt(Math.exp(-e.deltaY * 0.0015), e.clientX, e.clientY);
-      drawEdges();
-    } else if (e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) {
-      e.preventDefault();
-      view.x -= e.deltaX || e.deltaY; applyView();
+      // a pinch sends small deltas many times a second; a mouse wheel notch sends ~100
+      zoomAt(Math.exp(-Math.max(-60, Math.min(60, dy)) * 0.01), e.clientX, e.clientY);
+    } else if (e.shiftKey && !dx) {
+      view.x -= dy; applyView();
+    } else {
+      view.x -= dx; view.y -= dy; applyView();
     }
   }, { passive: false });
+
+  // Safari (JupyterLab in Safari) sends pinches as gesture events instead.
+  let gestureScale = 1;
+  viewport.addEventListener("gesturestart", (e) => { e.preventDefault(); gestureScale = 1; });
+  viewport.addEventListener("gesturechange", (e) => {
+    e.preventDefault();
+    zoomAt(e.scale / gestureScale, e.clientX, e.clientY);
+    gestureScale = e.scale;
+  });
+  viewport.addEventListener("gestureend", (e) => e.preventDefault());
+
+  // True when the wheel would scroll a box inside a card (a long table or printed output),
+  // so swiping over it reads it, and at its end the swipe pans the canvas again.
+  function scrollsInside(e) {
+    for (let el = e.target; el && el !== viewport && el.nodeType === 1; el = el.parentElement) {
+      const cs = getComputedStyle(el);
+      if (e.deltaY && /(auto|scroll)/.test(cs.overflowY) && el.scrollHeight > el.clientHeight + 1) {
+        if (e.deltaY < 0 ? el.scrollTop > 0 : el.scrollTop + el.clientHeight < el.scrollHeight - 1) return true;
+      }
+      if (e.deltaX && /(auto|scroll)/.test(cs.overflowX) && el.scrollWidth > el.clientWidth + 1) {
+        if (e.deltaX < 0 ? el.scrollLeft > 0 : el.scrollLeft + el.clientWidth < el.scrollWidth - 1) return true;
+      }
+      if (el.classList.contains("ag-node")) break;
+    }
+    return false;
+  }
 
   viewport.addEventListener("keydown", (e) => {
     if ((e.key === "s" || e.key === "S") && !e.ctrlKey && !e.metaKey && !e.altKey && selected.size) {

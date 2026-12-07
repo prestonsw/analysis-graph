@@ -36,6 +36,9 @@ class Node:
     file: str  # path relative to the graph's workspace (or absolute)
     x: float = 0.0
     y: float = 0.0
+    #: card size on the canvas, set by dragging its corner (None: fit the content)
+    w: float | None = None
+    h: float | None = None
     label: str | None = None
     params: dict[str, Any] = field(default_factory=dict)
     #: left out of runs: downstream steps reuse its last result (see ``Graph.skip``)
@@ -52,6 +55,10 @@ class Node:
 
     def to_dict(self) -> dict:
         d = {"id": self.id, "file": self.file, "x": self.x, "y": self.y, "params": self.params}
+        if self.w:
+            d["w"] = self.w
+        if self.h:
+            d["h"] = self.h
         if self.label:
             d["label"] = self.label
         if self.skip:
@@ -204,7 +211,7 @@ class Graph:
         node_id = self._unique_id(id or Path(rel).stem)
         if x is None or y is None:
             n = len(self.nodes)
-            x, y = 80 + 280 * (n % 4), 80 + 200 * (n // 4)
+            x, y = 80 + 340 * (n % 4), 80 + 220 * (n // 4)
         node = Node(id=node_id, file=rel, x=x, y=y, label=label, params=dict(params))
         self.nodes[node_id] = node
         self.refresh(node_id)
@@ -780,6 +787,7 @@ class Graph:
             elif (n.get("params") or {}) != node.params:
                 dirty.add(node.id)
             node.x, node.y = n.get("x", 0), n.get("y", 0)
+            node.w, node.h = n.get("w") or None, n.get("h") or None
             node.label = n.get("label")
             node.params = dict(n.get("params") or {})
             node.skip = bool(n.get("skip", False))
@@ -962,7 +970,7 @@ class Graph:
         for n in data.get("nodes", []):
             file = (path.parent / n["file"]).resolve()
             node = Node(id=n["id"], file=g.relpath(file), x=n.get("x", 0), y=n.get("y", 0),
-                        label=n.get("label"), params=n.get("params", {}),
+                        w=n.get("w") or None, h=n.get("h") or None, label=n.get("label"), params=n.get("params", {}),
                         skip=bool(n.get("skip", False)))
             g.nodes[node.id] = node
         for e in data.get("edges", []):

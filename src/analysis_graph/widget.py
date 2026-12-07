@@ -161,6 +161,8 @@ class GraphWidget(anywidget.AnyWidget):
                 "label": n.label or n.id,
                 "x": n.x,
                 "y": n.y,
+                "w": n.w,
+                "h": n.h,
                 "doc": n.spec.doc.strip().splitlines()[0] if n.spec.doc.strip() else "",
                 "inputs": [p.to_dict() for p in n.spec.inputs],
                 "outputs": list(n.spec.outputs),
@@ -292,6 +294,10 @@ class GraphWidget(anywidget.AnyWidget):
             node = self.graph.nodes.get(item["id"])
             if node:
                 node.x, node.y = float(item["x"]), float(item["y"])
+                # a corner drag also sends the card's size (None: back to fitting its content)
+                for key in ("w", "h"):
+                    if key in item:
+                        setattr(node, key, float(item[key]) if item[key] else None)
         self._push_structure()
         self._autosave()
 
