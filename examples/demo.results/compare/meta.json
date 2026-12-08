@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "node": "compare",
+  "file": "nodes/compare.py",
+  "cache_key": "1cb4b6d99e1f0b66",
+  "finished_at": "2026-12-08T02:13:03+0000",
+  "duration": 0.7177840099999457,
+  "outputs": {
+    "mean_abs_diff": {
+      "saved": true,
+      "type": "float",
+      "summary": {
+        "value": 0.841909179437976
+      },
+      "format": "json",
+      "file": "mean_abs_diff.json"
+    }
+  }
+}

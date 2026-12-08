@@ -34,7 +34,7 @@ def test_flowchart_boxes_and_edges(tmp_path):
     assert chart.startswith("flowchart LR")
     assert 's_clean["Clean #quot;rows#quot;<br/>clean.py"]' in chart
     assert 's_load -- "df" --> s_clean' in chart
-    assert 's_clean -- "clean_df → data" --> s_forecast' in chart
+    assert 's_clean -- "clean_df" --> s_forecast' in chart
     # no click links: GitHub blocks them inside its diagram frame (the table links instead)
     assert "click" not in chart and "<b>" not in chart
 
@@ -124,3 +124,86 @@ def test_canvas_save_updates_the_table(tmp_path):
     g.set_param("load", "n", 7)
     g.save()
     assert "`n = 7`" in (tmp_path / "README.md").read_text()
+
+
+def _results_part(tmp_path):
+    text = (tmp_path / "README.md").read_text()
+    return text[text.index("#### Results"):] if "#### Results" in text else ""
+
+
+def test_results_follow_runs_single_cards_and_clears(tmp_path):
+    g = make(tmp_path)
+    assert _results_part(tmp_path) == ""  # nothing run yet
+    g.run("clean")  # a single card (and what it needs)
+    part = _results_part(tmp_path)
+    assert "**load**" in part and "**Clean \"rows\"**" in part and "forecast" not in part
+    assert "- `df`: [df.json](sales.results/load/df.json) · list, 3 items" in part
+    g.run_only("forecast")  # "Run only this card"
+    part = _results_part(tmp_path)
+    assert "- `forecast`: [forecast.json](sales.results/forecast/forecast.json) · 1" in part
+    # nothing changed: a run that reuses everything doesn't touch the README
+    before = (tmp_path / "README.md").stat().st_mtime_ns
+    g.run()
+    assert (tmp_path / "README.md").stat().st_mtime_ns == before
+    token = g.clear_results("forecast")
+    assert "forecast.json" not in _results_part(tmp_path)
+    g.restore_results(token)
+    assert "forecast.json" in _results_part(tmp_path)
+    # an edit made from another process (CLI, loaded without results) keeps the section
+    g2 = Graph.load(tmp_path / "sales.graph.json", save_results=False)
+    g2.set_param("load", "n", 3)
+    g2.save()
+    assert "forecast.json" in _results_part(tmp_path)
+
+
+def test_results_show_plots_tables_and_failures_without_copying_data(tmp_path):
+    pd = __import__("pytest").importorskip("pandas")
+    write(tmp_path / "table.py", "import pandas as pd\n"
+          "def run():\n    print('secret-ish row text stays out')\n"
+          "    return {'df': pd.DataFrame({'region': ['n', 's'], 'revenue': [1.5, 2.5]}),\n"
+          "            'note': 'TOP SECRET VALUE'}\n")
+    write(tmp_path / "boom.py", "def run():\n    raise ValueError('x')\n")
+    g = Graph(tmp_path, path=tmp_path / "t.graph.json")
+    g.add("table.py")
+    g.add("boom.py")
+    g.save()
+    g.run()
+    part = _results_part(tmp_path)
+    assert "2 rows × 2 columns (`region`, `revenue`)" in part
+    assert "[printed output](t.results/table/stdout.txt)" in part
+    assert "TOP SECRET VALUE" not in part and "secret-ish" not in part  # links, not data
+    assert "`note`: [note.json](t.results/table/note.json) · text, 16 characters" in part
+    assert "**boom**" in part and "**failed** on its last run" in part
+    meta = json.loads((tmp_path / "t.results" / "table" / "meta.json").read_text())
+    assert meta["outputs"]["df"]["summary"] == {"rows": 2, "columns": 2, "names": ["region", "revenue"]}
+
+
+def test_plots_are_inline_images(tmp_path):
+    __import__("pytest").importorskip("matplotlib")
+    write(tmp_path / "fig.py", "def run():\n    import matplotlib\n    matplotlib.use('Agg')\n"
+          "    import matplotlib.pyplot as plt\n    fig, ax = plt.subplots()\n    ax.plot([1, 2])\n"
+          "    plt.close(fig)\n    return {'figure': fig}\n")
+    g = Graph(tmp_path, path=tmp_path / "f.graph.json")
+    g.add("fig.py", label="Trend")
+    g.save()
+    g.run()
+    assert "![Trend: figure](f.results/fig/figure.png)" in _results_part(tmp_path)
+
+
+def test_ignored_results_get_a_note(tmp_path):
+    import shutil
+    import subprocess
+
+    import pytest
+    if shutil.which("git") is None:
+        pytest.skip("needs git")
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    (tmp_path / ".gitignore").write_text("*.results/\n")
+    g = make(tmp_path)
+    g.run()
+    assert "is ignored by git" in _results_part(tmp_path)
+    (tmp_path / ".gitignore").write_text("")
+    from analysis_graph import mermaid
+    mermaid._ignore_cache.clear()
+    g.update_readme()
+    assert "is ignored by git" not in _results_part(tmp_path)

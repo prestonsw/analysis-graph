@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "node": "smooth_long",
+  "file": "nodes/smooth.py",
+  "cache_key": "77640af4517a5382",
+  "finished_at": "2026-12-08T02:13:02+0000",
+  "duration": 0.0018821650000404588,
+  "outputs": {
+    "smoothed": {
+      "saved": true,
+      "type": "list",
+      "summary": {
+        "length": 200
+      },
+      "format": "json",
+      "file": "smoothed.json"
+    }
+  }
+}

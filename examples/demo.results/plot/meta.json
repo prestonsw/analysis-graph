@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "node": "plot",
+  "file": "nodes/plot.py",
+  "cache_key": "4a506ddbac7e4966",
+  "finished_at": "2026-12-08T02:13:03+0000",
+  "duration": 0.5884903539999868,
+  "outputs": {
+    "figure": {
+      "saved": true,
+      "type": "matplotlib.figure.Figure",
+      "format": "figure",
+      "file": "figure.pkl",
+      "view": "figure.png"
+    }
+  }
+}

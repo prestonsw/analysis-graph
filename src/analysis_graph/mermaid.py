@@ -63,9 +63,9 @@ def flowchart(graph: "Graph") -> str:
         lines.append(f'  {_node_id(nid, ids)}["{_label(title)}<br/>{_label(Path(node.file).name)}"]')
     for e in graph.edges:
         if e.source in ids and e.target in ids:
-            label = e.source_port if e.source_port == e.target_port \
-                else f"{e.source_port} → {e.target_port}"
-            lines.append(f'  {ids[e.source]} -- "{_label(label)}" --> {ids[e.target]}')
+            # the value it carries; the input it lands in is in the table, which keeps
+            # the labels short enough not to pile up on busy graphs
+            lines.append(f'  {ids[e.source]} -- "{_label(e.source_port)}" --> {ids[e.target]}')
     skipped = [ids[n] for n in order if graph.nodes[n].skip]
     if skipped:
         lines.append("  classDef skipped stroke-dasharray: 5 5,opacity:0.6")
@@ -125,8 +125,111 @@ def block(graph: "Graph", readme_dir: Path) -> str:
             outs = ", ".join(_code(o) for o in node.spec.outputs)
             doc = node.spec.doc.strip().splitlines()[0] if node.spec.doc.strip() else ""
             out.append(f"| {title} | {'<br>'.join(files)} | {'<br>'.join(ins)} | {outs} | {_cell(doc)} |")
+        out += _results_section(graph, readme_dir)
     out.append(end)
     return "\n".join(out) + "\n"
+
+
+def _fmt_summary(entry: dict) -> str:
+    s = entry.get("summary") or {}
+    kind = str(entry.get("type", "")).rsplit(".", 1)[-1]
+    if "rows" in s and "columns" in s:
+        names = s.get("names") or []
+        cols = ", ".join(_code(n) for n in names[:8]) + (", …" if s["columns"] > 8 else "")
+        return f"{s['rows']:,} rows × {s['columns']} columns" + (f" ({cols})" if cols else "")
+    if "rows" in s:
+        return f"{kind}, {s['rows']:,} rows"
+    if "shape" in s:
+        return f"{kind} {' × '.join(str(d) for d in s['shape'])}"
+    if "value" in s:  # numbers and booleans only: no text from the data is copied in
+        v = s["value"]
+        return f"{v:.6g}" if isinstance(v, float) else str(v)
+    if "length" in s:
+        return f"{kind}, {s['length']:,} items" if kind not in ("str", "bytes") \
+            else f"text, {s['length']:,} characters"
+    return kind
+
+
+def _results_section(graph: "Graph", readme_dir: Path) -> list[str]:
+    """What each step produced, from the saved results on disk (``meta.json`` only, never
+    the data): plots shown inline, everything else linked with its size."""
+    from . import results as _results
+
+    if graph.results_dir is None or not graph.results_dir.is_dir():
+        return []
+    lines: list[str] = []
+    for nid in _order(graph):
+        folder = graph.results_folder(nid)
+        meta = _results.read_meta(folder) if folder is not None else None
+        if not meta:
+            continue
+        node = graph.nodes[nid]
+        title = f"**{_cell(node.label or nid)}**"
+        when = str(meta.get("finished_at", ""))[:16].replace("T", " ")
+        bits = [title]
+        if when:
+            bits.append(f"ran {when}")
+        if isinstance(meta.get("duration"), (int, float)):
+            d = meta["duration"]
+            bits.append(f"{d:.1f} s" if d < 60 else f"{d / 60:.1f} min")
+        if meta.get("recorded"):
+            bits.append("recorded from outside the graph")
+        printed = folder / "stdout.txt"
+        if printed.is_file():
+            bits.append(f"[printed output]({_href(printed, readme_dir)})")
+        if meta.get("error") is not None:
+            lines += ["", " · ".join(bits) + " · **failed** on its last run"]
+            continue
+        lines += ["", " · ".join(bits), ""]
+        for name, entry in (meta.get("outputs") or {}).items():
+            if not entry.get("saved"):
+                lines.append(f"- {_code(name)}: kept in memory only (couldn't be saved)")
+                continue
+            view, file = entry.get("view"), entry.get("file")
+            if view and view.lower().endswith(".png") and (folder / view).is_file():
+                lines.append(f"![{_cell(node.label or nid)}: {_cell(name)}]({_href(folder / view, readme_dir)})")
+                continue
+            if file and (folder / file).is_file():
+                lines.append(f"- {_code(name)}: [{_cell(file)}]({_href(folder / file, readme_dir)})"
+                             f" · {_fmt_summary(entry)}")
+        if lines and lines[-1] == "":
+            lines.pop()
+    if not lines:
+        return []
+    rel = os.path.relpath(graph.results_dir, readme_dir).replace(os.sep, "/")
+    head = ["", "#### Results", "",
+            f"Saved in [{_cell(rel)}/]({_href(graph.results_dir, readme_dir)}/). Plots are shown; "
+            "data files are linked, never copied in."]
+    sample = next(iter(sorted(graph.results_dir.glob("*/meta.json"))), None)
+    if sample is not None and _ignored_by_git(sample):
+        head.append("")
+        head.append(f"> **Note:** `{_cell(rel)}/` is ignored by git, so these links and plots only work "
+                    "on this computer. Commit it (or the parts you want to share) to see them "
+                    "on GitHub.")
+    return head + lines
+
+
+_ignore_cache: dict[str, tuple[float, bool]] = {}
+
+
+def _ignored_by_git(path: Path) -> bool:
+    """True if ``path`` is a file git ignores and doesn't track (``git check-ignore``; False
+    if git isn't there or the folder isn't in a repository). Cached for a minute."""
+    import subprocess
+    import time
+
+    key = str(path)
+    hit = _ignore_cache.get(key)
+    if hit and time.monotonic() - hit[0] < 60:
+        return hit[1]
+    try:
+        proc = subprocess.run(["git", "check-ignore", "-q", str(path)],
+                              cwd=str(path.parent), capture_output=True, timeout=5)
+        ignored = proc.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        ignored = False
+    _ignore_cache[key] = (time.monotonic(), ignored)
+    return ignored
 
 
 def update_readme(graph: "Graph", enabled: bool = True) -> Path | None:

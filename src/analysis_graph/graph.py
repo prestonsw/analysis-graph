@@ -454,7 +454,10 @@ class Graph:
         even if it is marked as skipped.
         """
         with self.lock:
-            return self._run(targets, force, max_workers, skip)
+            try:
+                return self._run(targets, force, max_workers, skip)
+            finally:
+                self._results_changed()
 
     def run_only(self, node_id: str, max_workers: int | None = None) -> "Graph":
         """Run just ``node_id``, even if it is unchanged, feeding it the last results of the
@@ -468,6 +471,7 @@ class Graph:
                 return self._run((node_id,), True, max_workers, self.parents(node_id) - {node_id})
             finally:
                 self._only = False
+                self._results_changed()
 
     def stop(self, node_id: str | None = None) -> bool:
         """Stop the run in progress, or only the step ``node_id`` (the rest of the run goes
@@ -890,6 +894,7 @@ class Graph:
                     self.nodes[d].state = "stale"
         self._cleared[token] = taken
         self._emit(None)
+        self._results_changed()
         return token
 
     def restore_results(self, token: str) -> list[str]:
@@ -918,6 +923,7 @@ class Graph:
                 shutil.rmtree(self.results_dir / self.TRASH / token)
         self._settle()
         self._emit(None)
+        self._results_changed()
         return restored
 
     def empty_trash(self, tokens: Iterable[str] | None = None, older_than: float | None = None) -> None:
@@ -1218,6 +1224,12 @@ class Graph:
                     self._store_results(node)
         self.update_readme()  # with mermaid off, this only takes out a diagram left there
         return target
+
+    def _results_changed(self) -> None:
+        """Once a run (or a clear) is over: bring the README's results up to date. It reads
+        only the small ``meta.json`` files and writes nothing if the README is unchanged."""
+        if self.mermaid and self.save_results and self.path is not None:
+            self.update_readme()
 
     def update_readme(self) -> "Path | None":
         """Write this graph's Mermaid diagram into README.md beside it (or take it out when

@@ -1,0 +1,4 @@
+# the demo's results are committed, so examples/README.md shows its plots and data on GitHub
+!demo.results/
+demo.results/.run.json
+demo.results/.trash/

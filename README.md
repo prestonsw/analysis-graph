@@ -471,9 +471,9 @@ graph step by step, then click any card to read its code and results.
 Every save also keeps a [Mermaid](https://mermaid.js.org) flowchart of the graph in the
 `README.md` beside the graph file, so anyone browsing the repository on GitHub sees the
 steps and how they connect, with no install. Each box is a step (its title and file), each
-arrow is labelled with the value it carries (`clean_df`, or `clean_df → data` when the input
-has another name), and skipped steps are dashed. Under the diagram, a list links each step
-to its `.py` file.
+arrow is labelled with the value it carries, and skipped steps are dashed. Under the
+diagram, a table lists each step with links to its `.py` file (and any `.sql` it runs),
+where its inputs come from, its outputs, and the first line of its docstring.
 
 The diagram sits between `<!-- analysis-graph:start my.graph.json ... -->` and
 `<!-- analysis-graph:end my.graph.json -->`; the rest of the README is yours and is left
@@ -485,9 +485,9 @@ there too, install the
 [Markdown Preview Mermaid Support](https://marketplace.visualstudio.com/items?itemName=bierner.markdown-mermaid)
 extension.
 
-Clicking a box opens its file too. GitHub only follows full URLs there, so when the folder
-is in a git repository whose `origin` is on GitHub, boxes link to the file on GitHub's
-default branch; elsewhere (VS Code's preview, say) they use relative paths.
+The boxes themselves aren't links: GitHub draws Mermaid diagrams in a sandboxed frame on
+another site, which blocks links inside them ("This content is blocked"). Use the table's
+links, which are ordinary relative links and work on GitHub, GitLab and in editors.
 
 ```bash
 analysis-graph mermaid my.graph.json           # rewrite it now

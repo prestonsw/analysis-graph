@@ -112,6 +112,9 @@ def remove_node(folder: Path) -> None:
 def _write_value(folder: Path, name: str, value: Any) -> dict:
     kind = _type_name(value)
     entry: dict[str, Any] = {"saved": True, "type": kind}
+    summary = describe(value)
+    if summary:
+        entry["summary"] = summary
 
     # matplotlib figure: PNG for people, pickle for reloading
     if _is_instance(value, "matplotlib.figure", "Figure"):
@@ -151,6 +154,32 @@ def _write_value(folder: Path, name: str, value: Any) -> dict:
     _pickle(folder / f"{name}.pkl", value)
     entry.update(format="pickle", file=f"{name}.pkl")
     return entry
+
+
+def describe(value: Any) -> dict:
+    """A few facts about a value for listings (the README's results, say), so they can be
+    shown without loading the file again: a table's size and columns, an array's shape, a
+    collection's length, a number itself. Never the data."""
+    try:
+        if _is_instance(value, "pandas", "DataFrame"):
+            cols = [str(c) for c in list(value.columns)[:30]]
+            return {"rows": int(value.shape[0]), "columns": int(value.shape[1]), "names": cols}
+        if _is_instance(value, "pandas", "Series"):
+            return {"rows": int(value.shape[0])}
+        shape = getattr(value, "shape", None)
+        if isinstance(shape, tuple) and all(isinstance(d, int) for d in shape):
+            return {"shape": list(shape)}
+        if isinstance(value, bool) or value is None:
+            return {"value": value}
+        if isinstance(value, (int, float)) and type(value) in (int, float):
+            if isinstance(value, float) and value != value:
+                return {}
+            return {"value": value}
+        if isinstance(value, (str, bytes, list, tuple, dict, set)):
+            return {"length": len(value)}
+    except Exception:
+        pass
+    return {}
 
 
 # ------------------------------------------------------------------ reading

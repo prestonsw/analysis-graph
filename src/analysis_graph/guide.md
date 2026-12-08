@@ -135,7 +135,8 @@ to right in data-flow order, with space between them.
 
 Every save also keeps a Mermaid flowchart of the graph in `README.md` beside the graph file
 (one block per graph, between `<!-- analysis-graph:start ... -->` and `<!-- analysis-graph:end
-... -->`), so the steps and their wiring show up on GitHub. It's regenerated on each save:
+... -->`), with a table under it linking each step to its code, so the steps and their
+wiring show up on GitHub. It's regenerated on each save:
 never edit inside the block, and write anything else in the README outside it.
 `analysis-graph mermaid GRAPH` rewrites it, `--print` prints it, `--off`/`--on` turn it off
 or on (saved in the graph file as `"mermaid": false`). Give steps clear titles (`--label`),
