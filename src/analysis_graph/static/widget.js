@@ -140,8 +140,8 @@ function render({ model, el }) {
     fileFilter,
     fileList,
     h("div", { class: "ag-hint" }, inVSCode()
-      ? "Drag a file onto the grid. To drop .py files from VS Code's Explorer or your computer, hold Shift as you drop. Drag from an output ● to an input ● to connect. Click a card to select it (Shift-click for more): what feeds it glows purple, what uses it orange, the rest fades to grey. Double-click a card to read its code. S skips selected cards in runs. Ctrl/⌘+Z undoes."
-      : "Drag a file onto the grid, or drop .py files from your computer. Drag from an output ● to an input ● to connect. Click a card to select it (Shift-click for more): what feeds it glows purple, what uses it orange, the rest fades to grey. Double-click a card to read its code. S skips selected cards in runs. Ctrl/⌘+Z undoes."));
+      ? "Drag a file onto the grid. To drop .py files from VS Code's Explorer or your computer, hold Shift as you drop. Drag from an output ● to an input ● to connect. Click a card to select it (Shift-click for more): it glows green, what feeds it glows purple, what uses it orange, the rest fades to grey. Double-click a card to read its code. S skips selected cards in runs. Ctrl/⌘+Z undoes."
+      : "Drag a file onto the grid, or drop .py files from your computer. Drag from an output ● to an input ● to connect. Click a card to select it (Shift-click for more): it glows green, what feeds it glows purple, what uses it orange, the rest fades to grey. Double-click a card to read its code. S skips selected cards in runs. Ctrl/⌘+Z undoes."));
 
   // Edges live in a full-size SVG behind the nodes, drawn in world coordinates through a
   // transformed <g>. (A tiny overflow:visible SVG inside the transformed world gets clipped

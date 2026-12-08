@@ -133,7 +133,7 @@ The sidebar lists the `.py` files in the folder that holds the graph file.
 * **Card size:** drag a card's bottom corner to resize it; its outputs fill the space and
   scroll. Double-click the corner to fit the content again. Cards never overlap: when one
   grows (its outputs appear or open) or is dropped on another, the cards in the way move aside.
-* **Select:** click a card to select it. The cards that feed it glow purple and the cards
+* **Select:** click a card to select it; it glows green. The cards that feed it glow purple and the cards
   that use its outputs glow orange, wires included; cards it doesn't touch fade to grey. Double-click a card to read its code;
   double-click its name to rename it.
 * **Input values:** click a value to edit it in a box that shows all of it and grows as you
