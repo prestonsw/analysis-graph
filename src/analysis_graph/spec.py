@@ -32,6 +32,11 @@ ENTRYPOINT = "run"
 DEFAULT_OUTPUT = "result"
 #: modules whose use means a step must not run on a worker thread
 MAIN_THREAD_MODULES = ("matplotlib.pyplot", "pylab", "seaborn")
+#: modules whose import means a step talks to a database (see ``NodeSpec.uses_database``)
+DATABASE_MODULES = ("snowflake.connector", "snowflake.snowpark", "psycopg", "psycopg2",
+                    "pyodbc", "pymysql", "MySQLdb", "mysql.connector", "sqlalchemy",
+                    "oracledb", "cx_Oracle", "databricks", "google.cloud.bigquery",
+                    "redshift_connector", "teradatasql", "pymssql", "trino", "duckdb_remote")
 #: ``run`` parameters the graph fills in itself; they don't appear as input ports
 INJECTED_PARAMS = ("sf",)
 
@@ -56,6 +61,15 @@ class NodeSpec:
     main_thread: bool = False
     #: injected parameters ``run`` asks for, e.g. ``["sf"]`` for the Snowflake session
     injected: list[str] = field(default_factory=list)
+    #: imports a database client, or says ``USES_DATABASE = True`` (``False`` overrides)
+    database: bool = False
+
+    @property
+    def uses_database(self) -> bool:
+        """True for steps that need a database: they take ``sf``, import a database client
+        (``snowflake.connector``, ``sqlalchemy``, ...), or set ``USES_DATABASE = True``.
+        Sessions without database access (``ANALYSIS_GRAPH_NO_DB=1``) hold these back."""
+        return self.database or self.uses_snowflake
 
     @property
     def uses_snowflake(self) -> bool:
@@ -75,6 +89,7 @@ def parse_source(source: str) -> NodeSpec:
     doc = ast.get_docstring(tree) or ""
     declared: list[str] | None = None
     parallel: bool | None = None
+    database: bool | None = None
     run_fn: ast.FunctionDef | ast.AsyncFunctionDef | None = None
 
     for stmt in tree.body:
@@ -88,6 +103,11 @@ def parse_source(source: str) -> NodeSpec:
                     declared = [str(v) for v in value]
                 except Exception:
                     pass
+            if any(isinstance(t, ast.Name) and t.id == "USES_DATABASE" for t in targets):
+                try:
+                    database = bool(ast.literal_eval(stmt.value))
+                except Exception:
+                    pass
             if any(isinstance(t, ast.Name) and t.id == "PARALLEL" for t in targets):
                 try:
                     parallel = bool(ast.literal_eval(stmt.value))
@@ -97,6 +117,7 @@ def parse_source(source: str) -> NodeSpec:
             run_fn = stmt
 
     main_thread = not parallel if parallel is not None else _uses_main_thread_module(tree)
+    uses_db = database if database is not None else _imports_any(tree, DATABASE_MODULES)
     if run_fn is None:
         return NodeSpec(inputs=[], outputs=declared or [], doc=doc,
                         error=f"No `def {ENTRYPOINT}(...)` function found", main_thread=main_thread)
@@ -115,7 +136,7 @@ def parse_source(source: str) -> NodeSpec:
     outputs = declared if declared is not None else _returned_keys(run_fn)
     return NodeSpec(inputs=inputs, outputs=outputs or [DEFAULT_OUTPUT],
                     doc=doc or (ast.get_docstring(run_fn) or ""), main_thread=main_thread,
-                    injected=injected)
+                    injected=injected, database=uses_db)
 
 
 def parse_file(path: str | Path) -> NodeSpec:
@@ -130,8 +151,13 @@ def _port(name: str, default: ast.expr | None) -> Port:
 
 def _uses_main_thread_module(tree: ast.AST) -> bool:
     """True if the file imports pyplot (or a library built on it) anywhere."""
+    return _imports_any(tree, MAIN_THREAD_MODULES)
+
+
+def _imports_any(tree: ast.AST, modules: tuple[str, ...]) -> bool:
+    """True if the file imports any of ``modules`` (or something inside one) anywhere."""
     def hit(name: str) -> bool:
-        return any(name == m or name.startswith(m + ".") for m in MAIN_THREAD_MODULES)
+        return any(name == m or name.startswith(m + ".") for m in modules)
 
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):

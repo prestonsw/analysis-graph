@@ -63,7 +63,7 @@ analysis-graph output analysis.graph.json clean.df --full
 ```
 
 Also: `new` (empty graph), `disconnect GRAPH STEP.INPUT`, `remove GRAPH STEP...`,
-`skip`/`unskip GRAPH STEP...`, `move GRAPH STEP X Y`, `mermaid GRAPH` (see below),
+`skip`/`unskip GRAPH STEP...`, `move GRAPH STEP X Y`, `mermaid GRAPH` and `sql`/`record` (see below),
 `run --force` (ignore the cache),
 `show --json` and `run --json` (machine-readable). `analysis-graph COMMAND -h` for details.
 Exit code is non-zero when a step fails or a command is refused, with the reason on stderr.
@@ -98,6 +98,40 @@ has it installed.
 - Skipped steps (`skip`) aren't run; the steps below them use their last saved result.
   Use this for slow or costly steps (e.g. rebuilding a Snowflake table). Don't unskip
   a step the person skipped without asking.
+
+## When you can't reach the database
+
+Steps that need a database (they take `sf`, import a client like `snowflake.connector` or
+`sqlalchemy`, or set `USES_DATABASE = True`) may be off limits from this session, even if
+you can run SQL through a connection of your own. If `ANALYSIS_GRAPH_NO_DB=1` is set, or
+running such a step fails to connect, don't try to work around it: run the SQL yourself and
+attach the result, so the card shows as done and the person can still run it normally.
+
+```bash
+analysis-graph run    GRAPH --no-db            # runs everything else; database steps show as blocked
+analysis-graph sql    GRAPH orders             # the exact SQL it would send, numbered, nothing sent
+#   ...run each statement with your own connection, in order...
+#   ...save the rows of every statement marked "the step reads the rows" to a .csv/.parquet...
+analysis-graph record GRAPH orders --rows 1=orders.csv
+analysis-graph run    GRAPH --no-db            # the steps below it now run on that result
+```
+
+- `sql` runs the step's own Python with a stand-in for `sf`, so linked `.sql` files,
+  `.format()`/f-string values and upstream table names are already filled in. The steps
+  it depends on need results first (record those first, top to bottom).
+- Statements that only change the database (`CREATE TABLE ... AS`) just need running:
+  `record GRAPH STEP` with no `--rows` says they're done, and the step's output (the table
+  name) is filled in from its code.
+- If `sql` says the code stopped after statement N, it needs those rows to build the next
+  statement: run N, then `sql GRAPH STEP --rows N=FILE` shows the rest.
+- A step that opens its own connection (not `sf`) can't be replayed: run what its code and
+  linked files would, then `record GRAPH STEP --output df=rows.csv --value n=3` with every
+  output.
+- `record` checks nothing against the database: only record what you actually ran, with
+  the exact SQL `sql` printed. Add `--note "..."` to say where it ran. If the SQL or code
+  changes later, the card goes stale again.
+- Recorded results are saved like any run (`meta.json` notes `"recorded"`), so the person's
+  next normal run reuses them; they can always re-run the card themselves to replace them.
 
 ## The graph file
 

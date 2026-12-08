@@ -58,6 +58,8 @@ class Node:
     stdout: str = ""
     duration: float | None = None
     cache_key: str | None = None
+    #: set when the result was produced outside the graph (``analysis-graph record``)
+    recorded: dict | None = None
 
     def to_dict(self) -> dict:
         d = {"id": self.id, "file": self.file, "x": self.x, "y": self.y, "params": self.params}
@@ -136,6 +138,10 @@ class Graph:
         #: write ``.run.json`` in the results folder while running, so an open canvas can
         #: show which steps are running (the command-line ``run`` turns this on)
         self.publish_progress = False
+        #: this session can't reach databases (``ANALYSIS_GRAPH_NO_DB=1``): steps that need
+        #: one are held back instead of run, and their saved results are kept. Results made
+        #: elsewhere can be attached with :meth:`record` (see :mod:`analysis_graph.offline`)
+        self.no_database = _env_flag("ANALYSIS_GRAPH_NO_DB")
 
     # -------------------------------------------------------------- snowflake
     @property
@@ -372,6 +378,27 @@ class Graph:
     def __contains__(self, node_id: str) -> bool:
         return node_id in self.nodes
 
+    def sql(self, node_id: str):
+        """The SQL statements a step would send to Snowflake, without sending them.
+
+        For running them elsewhere (another connection, a SQL worksheet) and then attaching
+        the result with :meth:`record`. See :mod:`analysis_graph.offline`.
+        """
+        from . import offline
+        return offline.sql(self, node_id)
+
+    def record(self, node_id: str, rows: dict | None = None, outputs: dict | None = None,
+               note: str | None = None) -> list[str]:
+        """Attach a result produced elsewhere to a step and save it like a normal run.
+
+        ``rows={1: "result.csv"}`` replays the step's code with those rows in place of what
+        statement 1 (from :meth:`sql`) returns; ``outputs={"df": "result.parquet"}`` sets the
+        outputs directly. Values can be objects or file paths. The step then shows as done
+        and the steps below it can use it. Returns the steps below it that are now stale.
+        """
+        from . import offline
+        return offline.record(self, node_id, rows=rows, outputs=outputs, note=note)
+
     def output(self, ref: str) -> Any:
         """Return a computed value, e.g. ``g.output("summarize.stats")``."""
         nid, port = _split_port(ref)
@@ -598,8 +625,15 @@ class Graph:
                 node.state = "done"
                 self._emit(nid)
             return None
+        if self.no_database and node.spec.uses_database:
+            # can't run here: leave its saved result (if any) alone and hold the steps below
+            node.state, node.error = "blocked", NO_DB_MESSAGE.format(nid=nid)
+            self._queued.discard(nid)
+            self._emit(nid)
+            return None
         source = self.source(nid)
         node.state, node.error, node.stdout = "running", None, ""
+        node.recorded = None
         self._queued.discard(nid)
         self._emit(nid)
         if node.spec.uses_snowflake:
@@ -678,7 +712,7 @@ class Graph:
             node.cache_key = None
             if state == "error":
                 self._store_error(node)
-            else:
+            elif not self.no_database:  # without a database, blocked steps keep their results
                 self._forget_results(node.id)
         elif start is not None:  # freshly computed (not a cache hit)
             self._store_results(node)
@@ -723,7 +757,8 @@ class Graph:
             return
         try:
             skipped = _results.write_node(folder, node.id, node.file, node.cache_key or "",
-                                          node.outputs, node.stdout, node.duration)
+                                          node.outputs, node.stdout, node.duration,
+                                          recorded=node.recorded)
         except OSError as exc:
             node.stdout += f"\n[analysis-graph] could not save results: {exc}\n"
             return
@@ -794,6 +829,7 @@ class Graph:
         node.outputs, node.stdout = loaded
         node.duration = meta.get("duration")
         node.cache_key = meta.get("cache_key")
+        node.recorded = meta.get("recorded")
         node.error = None
         _, key, problem = self._prepare(nid)
         if problem is None and key == node.cache_key and set(node.outputs) >= set(node.spec.outputs):
@@ -1164,6 +1200,15 @@ def _path_literals(graph: "Graph", node: Node) -> list[str]:
                 found.append(n.value)
         _literal_cache[key] = found
     return _literal_cache[key]
+
+
+NO_DB_MESSAGE = ("Needs a database, and this session has none (ANALYSIS_GRAPH_NO_DB). Run its "
+                 "SQL elsewhere and attach the result: analysis-graph sql GRAPH {nid}, then "
+                 "analysis-graph record GRAPH {nid} ...")
+
+
+def _env_flag(name: str) -> bool:
+    return os.environ.get(name, "").strip().lower() not in ("", "0", "false", "no", "off")
 
 
 def _stat(path: Path) -> tuple | None:

@@ -384,6 +384,43 @@ product driver tables built on it, a final query that joins them, and a chart.
 pip install "analysis-graph[snowflake]"
 ```
 
+**When the database is run from somewhere else.** Sometimes the process running the
+graph can't reach the database even though SQL can be run another way: Claude Code at
+work, say, may be allowed its own SQL connection but not database access from Python.
+The cards still work for you as normal; the other side hands in results instead:
+
+```bash
+analysis-graph run    drivers.graph.json --no-db      # runs the rest; database cards wait
+analysis-graph sql    drivers.graph.json segment_mix  # the exact SQL it would send (nothing is sent)
+#   run it elsewhere, save what the query returned as segment_mix.csv
+analysis-graph record drivers.graph.json segment_mix --rows 1=segment_mix.csv
+```
+
+* `sql` runs the card's Python with a stand-in for `sf` that records each statement
+  instead of sending it, so linked `.sql` files, values filled in with f-strings or
+  `.format()`, `%s` parameters and upstream table names all come out resolved, numbered in
+  the order they'd run. It marks which ones the card reads rows from.
+* `record` attaches the result. With `--rows N=FILE` (CSV, Parquet, JSON) the card's own
+  Python runs again on those rows, so any cleaning or charting it does still happens.
+  Statements whose rows it doesn't read, like `create_table`, count as done, and the
+  output (the table name) comes from the code. For cards that open their own connection
+  instead of taking `sf`, give the outputs themselves: `--output df=rows.csv`,
+  `--value n=3`.
+* The result is saved like a normal run, with the current code, values, linked SQL and
+  inputs, so the card shows as done (an open canvas picks it up), the cards below can use
+  it, and your next run skips it. If any of those change, it goes stale like any card.
+  `meta.json` notes it was recorded, from which files and with which SQL, and the card's
+  printed output says so. Re-run the card yourself at any time to replace it.
+* `--no-db` (or `ANALYSIS_GRAPH_NO_DB=1`) holds back cards that need a database instead of
+  running them, and keeps their saved results. A card needs one if it takes `sf`, imports
+  a database client (`snowflake.connector`, `sqlalchemy`, `psycopg2`, `pyodbc`, ...), or
+  says `USES_DATABASE = True` (or `False` to say it doesn't).
+* To set it for Claude Code only, add it to the project's `.claude/settings.json`:
+  `{"env": {"ANALYSIS_GRAPH_NO_DB": "1"}}`. Your own canvas and terminal are unaffected.
+
+From Python: `g.sql("segment_mix")` and
+`g.record("segment_mix", rows={1: "segment_mix.csv"})` (or `outputs={...}`).
+
 ## Without the canvas
 
 The graph is a plain Python object, which is handy for scripts, tests and CI:
@@ -491,6 +528,7 @@ src/analysis_graph/
   cli.py         the `analysis-graph` command (show, add, connect, run, output, guide, ...)
   guide.md       how graphs work, for Claude: `analysis-graph guide` / `init-claude`
   mermaid.py     the Mermaid diagram kept in README.md beside each graph
+  offline.py     `sql` / `record`: database cards whose SQL is run somewhere else
   spec.py        reads a file's inputs/outputs with `ast` (no code is run)
   graph.py       nodes, edges, cycle checks, cached parallel execution, save/load
   snowflake_session.py

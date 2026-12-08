@@ -15,7 +15,7 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
           activate-environment: true
-      - run: uv pip install -e . pytest
+      - run: uv pip install -e . pytest pandas pyarrow
       - run: pytest -q
       - run: node --check src/analysis_graph/static/widget.js
       - run: node --test vscode-extension/test/*.test.js

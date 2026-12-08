@@ -117,8 +117,12 @@ def _state_word(g: Graph, nid: str) -> str:
     word = {"idle": "not run", "stale": "stale (changed since its last run)",
             "done": "done", "error": "error", "blocked": "blocked",
             "running": "running"}.get(node.state, node.state)
-    if node.state == "done" and node.duration is not None:
+    if node.state == "done" and node.recorded:
+        word += ", recorded from outside the graph"
+    elif node.state == "done" and node.duration is not None:
         word += f" in {node.duration:.2f}s"
+    if node.spec.uses_database:
+        word += ", uses the database"
     if node.skip:
         word += ", skipped" + ("" if g.has_result(nid) else " (no result yet)")
     return word
@@ -455,6 +459,8 @@ def cmd_run(args) -> int:
     g = _load(args.graph)
     for nid in list(args.steps) + list(args.skip or []):
         _node(g, nid)
+    if args.no_db:
+        g.no_database = True
     g.publish_progress = True
     ran: list[str] = []
     g.on_change(lambda nid: nid and g.nodes.get(nid) and g.nodes[nid].state == "running"
@@ -513,6 +519,118 @@ def cmd_run(args) -> int:
     print(f"\n{len(ok)} ran, {reused} reused or skipped, {len(failed)} failed, "
           f"{len(blocked)} blocked in {elapsed:.2f}s. Results in {_rel(g, g.results_dir)}/")
     return 1 if failed or blocked else 0
+
+
+def _rows_args(items: list[str] | None) -> dict[int, str]:
+    rows = {}
+    for item in items or []:
+        n, path = _assignment(item)
+        if not n.isdigit():
+            raise CLIError(f"--rows {item}: expected STATEMENT_NUMBER=FILE, e.g. --rows 1=result.csv")
+        rows[int(n)] = path
+    return rows
+
+
+def _sql_note(st) -> str:
+    head = st.sql.lstrip().upper()
+    if head.startswith(("CREATE", "INSERT", "MERGE", "UPDATE", "DELETE", "DROP", "ALTER",
+                        "TRUNCATE", "COPY", "GRANT")):
+        what = "changes the database"
+    else:
+        what = "statement"
+    if st.returns_rows:
+        return (f"-- [{st.n}] the step reads the rows this returns: save them to a file "
+                f"(.csv or .parquet) and pass --rows {st.n}=FILE")
+    return f"-- [{st.n}] {what}; the step doesn't read its rows, so just run it"
+
+
+def _tidy_sql(sql: str) -> str:
+    """Even out the indentation a step's triple-quoted SQL brings with it."""
+    import textwrap
+    lines = sql.strip().rstrip(";").rstrip().split("\n")
+    if len(lines) > 1:
+        lines = lines[:1] + textwrap.dedent("\n".join(lines[1:])).split("\n")
+    return "\n".join(lines)
+
+
+def cmd_sql(args) -> int:
+    from . import offline
+
+    g = _load(args.graph)
+    node = _node(g, args.step)
+    data = {n: offline.read_table(p) for n, p in _rows_args(args.rows).items()}
+    if data:
+        session = offline.OfflineSnowflake(g.snowflake_settings, data=data, strict=False)
+        _job, outcome = offline._run_offline(g, args.step, session)
+        cap = offline.Capture(args.step, session.statements, outcome.error, outcome.stdout,
+                              g.linked_files(args.step))
+    else:
+        cap = g.sql(args.step)
+    if args.json:
+        print(json.dumps({"step": args.step, "file": node.file,
+                          "linked": [{"input": i, "file": f} for i, f in cap.linked],
+                          "statements": [st.to_dict() for st in cap.statements],
+                          "error": cap.error}, indent=2, default=repr))
+        return 1 if cap.error and not cap.statements else 0
+    n = len(cap.statements)
+    print(f"-- {args.step} ({node.file}): {n} statement{'s' if n != 1 else ''}, "
+          f"in the order the step sends them. Nothing was sent to the database.")
+    for inp, f in cap.linked:
+        print(f"-- linked file: {f}" + (f" (input {inp})" if inp else ""))
+    for st in cap.statements:
+        print()
+        print(_sql_note(st))
+        print(_tidy_sql(st.resolved) + ";")
+    print()
+    if cap.error and cap.statements:
+        last = cap.statements[-1]
+        print(f"-- The step's code stopped after statement {last.n}, probably because it needs "
+              f"rows it didn't get:")
+        print(_indent(cap.error, "--   ", max_lines=12))
+        print(f"-- Run the statements above, then see what comes next with: "
+              f"analysis-graph sql {args.graph} {args.step} --rows {last.n}=FILE")
+        return 0
+    if cap.error:
+        print(_indent(cap.error, "-- ", max_lines=20), file=sys.stderr)
+        return 1
+    if not cap.statements:
+        print("-- (it sends no SQL through `sf`)")
+        return 0
+    rows = [st.n for st in cap.statements if st.returns_rows]
+    flags = " ".join(f"--rows {k}=FILE" for k in rows)
+    print(f"-- Then attach the result: analysis-graph record {args.graph} {args.step}"
+          + (f" {flags}" if flags else ""))
+    return 0
+
+
+def cmd_record(args) -> int:
+    g = _load(args.graph)
+    node = _node(g, args.step)
+    rows = _rows_args(args.rows)
+    outputs: dict[str, Any] | None = None
+    if args.output or args.value:
+        outputs = {}
+        for item in args.output or []:
+            name, path = _assignment(item)
+            if not Path(path).is_file():
+                raise CLIError(f"--output {item}: file not found")
+            outputs[name] = path
+        for item in args.value or []:
+            name, value = _assignment(item)
+            outputs[name] = _parse_value(value)
+    from . import offline
+    try:
+        stale = g.record(args.step, rows=rows, outputs=outputs, note=args.note)
+    except offline.OfflineError as exc:
+        raise CLIError(str(exc)) from None
+    print(f"Recorded {args.step}: it now shows as done, with the current code and values.")
+    for k, v in node.outputs.items():
+        saved = g.saved_file(args.step, k)
+        print(f"  {k}: {_short(v, 160)}" + (f"  (saved: {_rel(g, saved)})" if saved else ""))
+    if stale:
+        print(f"Out of date below it: {', '.join(stale)}. "
+              f"Update them with: analysis-graph run {args.graph} --no-db")
+    return 0
 
 
 def cmd_output(args) -> int:
@@ -618,6 +736,31 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--workers", type=int, help="steps at once (1 = one at a time)")
     p.add_argument("--lines", type=int, default=30, help="most printed lines shown per step")
     p.add_argument("--json", action="store_true", help="machine-readable")
+    p.add_argument("--no-db", action="store_true",
+                   help="this session can't reach databases: hold back steps that need one "
+                        "(keeping their saved results) instead of running them. Same as "
+                        "ANALYSIS_GRAPH_NO_DB=1")
+
+    p = add("sql", "print the SQL a step would send to Snowflake, ready to run elsewhere "
+                   "(nothing is sent)", cmd_sql)
+    p.add_argument("step")
+    p.add_argument("--rows", action="append", metavar="N=FILE",
+                   help="rows statement N returned, for steps that need them to build later "
+                        "statements (repeatable)")
+    p.add_argument("--json", action="store_true", help="machine-readable")
+
+    p = add("record", "attach results produced outside the graph to a step; it then shows as "
+                      "done and the steps below can use it", cmd_record)
+    p.add_argument("step")
+    p.add_argument("--rows", action="append", metavar="N=FILE",
+                   help="the rows statement N (from `sql`) returned, as .csv/.parquet/.json; "
+                        "the step's code runs on them (repeatable)")
+    p.add_argument("--output", action="append", metavar="OUTPUT=FILE",
+                   help="set an output from a file instead (.csv/.parquet table, .json, .txt, "
+                        ".npy, .pkl), for steps that open their own connection (repeatable)")
+    p.add_argument("--value", action="append", metavar="OUTPUT=VALUE",
+                   help="set an output to a Python literal, e.g. a table name (repeatable)")
+    p.add_argument("--note", help="a note saved with the result, e.g. where it was run")
 
     p = add("output", "show what a step returned (and printed), from its saved results", cmd_output)
     p.add_argument("ref", metavar="STEP[.OUTPUT]")

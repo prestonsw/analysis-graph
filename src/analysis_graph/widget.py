@@ -197,6 +197,8 @@ class GraphWidget(anywidget.AnyWidget):
             # has a result the steps below it can use
             "skipped": self.graph.is_skipped(node_id),
             "has_result": self.graph.has_result(node_id),
+            # produced outside the graph and attached with ``analysis-graph record``
+            "recorded": bool(n.recorded) and n.state == "done",
             "error": n.error,
             "stdout": n.stdout[-4000:],
             "duration": n.duration,

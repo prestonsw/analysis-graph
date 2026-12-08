@@ -44,8 +44,11 @@ def results_dir_for(graph_path: Path) -> Path:
 
 # ------------------------------------------------------------------ writing
 def write_node(folder: Path, node_id: str, file: str, cache_key: str, outputs: dict[str, Any],
-               stdout: str, duration: float | None) -> list[str]:
+               stdout: str, duration: float | None, recorded: dict | None = None) -> list[str]:
     """Write a node's results into ``folder`` (replacing what was there).
+
+    ``recorded`` notes results that were produced outside the graph and recorded with
+    ``analysis-graph record`` (how, and from which files); it is kept in ``meta.json``.
 
     Returns the names of outputs that could not be saved (they stay in memory only).
     """
@@ -71,6 +74,8 @@ def write_node(folder: Path, node_id: str, file: str, cache_key: str, outputs: d
         "duration": duration,
         "outputs": index,
     }
+    if recorded:
+        meta["recorded"] = recorded
     (tmp / META).write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
     remove_node(folder)
     tmp.replace(folder)
