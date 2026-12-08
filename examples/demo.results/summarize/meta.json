@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "node": "summarize",
+  "file": "nodes/summarize.py",
+  "cache_key": "f1256734c932f3f0",
+  "finished_at": "2026-12-08T02:16:12+0000",
+  "duration": 0.6494838849999951,
+  "outputs": {
+    "stats": {
+      "saved": true,
+      "type": "dict",
+      "summary": {
+        "length": 5
+      },
+      "format": "json",
+      "file": "stats.json"
+    }
+  }
+}

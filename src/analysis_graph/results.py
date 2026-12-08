@@ -112,6 +112,9 @@ def remove_node(folder: Path) -> None:
 def _write_value(folder: Path, name: str, value: Any) -> dict:
     kind = _type_name(value)
     entry: dict[str, Any] = {"saved": True, "type": kind}
+    summary = describe(value)
+    if summary:
+        entry["summary"] = summary
 
     # matplotlib figure: PNG for people, pickle for reloading
     if _is_instance(value, "matplotlib.figure", "Figure"):
@@ -122,6 +125,7 @@ def _write_value(folder: Path, name: str, value: Any) -> dict:
 
     # pandas
     if _is_instance(value, "pandas", "DataFrame"):
+        _csv_copy(folder, name, value, entry)
         try:
             value.to_parquet(folder / f"{name}.parquet")
             entry.update(format="parquet", file=f"{name}.parquet")
@@ -151,6 +155,58 @@ def _write_value(folder: Path, name: str, value: Any) -> dict:
     _pickle(folder / f"{name}.pkl", value)
     entry.update(format="pickle", file=f"{name}.pkl")
     return entry
+
+
+def describe(value: Any) -> dict:
+    """A few facts about a value for listings (the README's results, say), so they can be
+    shown without loading the file again: a table's size and columns, an array's shape, a
+    collection's length, a number itself. Never the data."""
+    try:
+        if _is_instance(value, "pandas", "DataFrame"):
+            cols = [str(c) for c in list(value.columns)[:30]]
+            return {"rows": int(value.shape[0]), "columns": int(value.shape[1]), "names": cols}
+        if _is_instance(value, "pandas", "Series"):
+            return {"rows": int(value.shape[0])}
+        shape = getattr(value, "shape", None)
+        if isinstance(shape, tuple) and all(isinstance(d, int) for d in shape):
+            return {"shape": list(shape)}
+        if isinstance(value, bool) or value is None:
+            return {"value": value}
+        if isinstance(value, (int, float)) and type(value) in (int, float):
+            if isinstance(value, float) and value != value:
+                return {}
+            return {"value": value}
+        if isinstance(value, (str, bytes, list, tuple, dict, set)):
+            return {"length": len(value)}
+    except Exception:
+        pass
+    return {}
+
+
+#: tables up to this many cells also get a CSV copy, which GitHub shows as a table and the
+#: README links to; bigger ones are kept only in their compact format
+CSV_MAX_CELLS = 2_000_000
+
+
+def _csv_copy(folder: Path, name: str, df: Any, entry: dict) -> None:
+    """Also save a table as ``<name>.csv``, for people (and GitHub) to read."""
+    try:
+        if int(df.shape[0]) * max(1, int(df.shape[1])) > CSV_MAX_CELLS:
+            return
+        df.to_csv(folder / f"{name}.csv", index=_has_named_index(df))
+        entry["csv"] = f"{name}.csv"
+    except Exception:
+        pass
+
+
+def _has_named_index(df: Any) -> bool:
+    """Keep the index in the CSV unless it's just 0, 1, 2, ..."""
+    try:
+        idx = df.index
+        return not (type(idx).__name__ == "RangeIndex" and idx.start == 0 and idx.step == 1
+                    and idx.name is None)
+    except Exception:
+        return True
 
 
 # ------------------------------------------------------------------ reading
