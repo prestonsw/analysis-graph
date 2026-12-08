@@ -133,6 +133,16 @@ The sidebar lists the `.py` files in the folder that holds the graph file.
 * **Card size:** drag a card's bottom corner to resize it; its outputs fill the space and
   scroll. Double-click the corner to fit the content again. Cards never overlap: when one
   grows (its outputs appear or open) or is dropped on another, the cards in the way move aside.
+* **Select:** click a card to select it. The cards that feed it glow purple and the cards
+  that use its outputs glow orange, wires included. Double-click a card to read its code;
+  double-click its name to rename it.
+* **Input values:** click a value to edit it in a box that shows all of it and grows as you
+  type; drag the box's corner to make it bigger. Enter saves, Shift+Enter adds a line, Esc
+  cancels. Widening the card shows more of each value.
+* **Keep data flowing left to right:** drag a card past the cards that use its outputs and
+  they (and everything after them) move along to stay to its right. **Tidy up** lines all
+  cards up in columns by data flow; **Collapse / Expand outputs** opens or closes every
+  card's outputs at once.
 * **More room:** click **Python files** to fold the file list away.
 * **Undo:** Ctrl/⌘ + Z undoes the last change on the canvas (adding, removing, moving or
   resizing cards, wires, values, renames, skips); Ctrl/⌘ + Shift + Z redoes it. A change

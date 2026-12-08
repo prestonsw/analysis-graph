@@ -106,6 +106,8 @@ function render({ model, el }) {
   const forceBtn = h("button", { class: "ag-btn", title: "Re-run every node, ignoring cached results", onclick: () => model.send({ type: "run", force: true }) }, "⟳ Re-run all");
   const refreshBtn = h("button", { class: "ag-btn", title: "Re-read files from disk", onclick: () => { model.send({ type: "refresh" }); if (viewing) requestSource(viewing); } }, "↻ Reload files");
   const fitBtn = h("button", { class: "ag-btn", title: "Fit graph to view", onclick: () => fit() }, "⤢ Fit");
+  const tidyBtn = h("button", { class: "ag-btn", title: "Line the cards up in columns, in the order data flows (Ctrl/⌘+Z undoes)", onclick: () => autoLayout() }, "⊞ Tidy up");
+  const outputsBtn = h("button", { class: "ag-btn", onclick: () => toggleAllOutputs() }, "▾ Expand outputs");
   const zoomIn = h("button", { class: "ag-btn ag-icon", title: "Zoom in", onclick: () => zoomAt(1.2) }, "+");
   const zoomOut = h("button", { class: "ag-btn ag-icon", title: "Zoom out", onclick: () => zoomAt(1 / 1.2) }, "−");
   // Shown while any card is skipped, so skips are never forgotten about.
@@ -117,7 +119,7 @@ function render({ model, el }) {
   const workersSel = h("select", { class: "ag-select", title: "How many steps can run at the same time. Steps that don't depend on each other run side by side." });
   workersSel.addEventListener("change", () => { model.set("max_workers", Number(workersSel.value)); model.save_changes(); });
   const workersBox = h("label", { class: "ag-workers" }, "Parallel ", workersSel);
-  const toolbar = h("div", { class: "ag-toolbar" }, runAllBtn, forceBtn, refreshBtn, workersBox, unskipBtn, h("span", { class: "ag-sep" }), zoomOut, zoomIn, fitBtn, h("span", { class: "ag-sep" }), saveBtn, pathLabel, notice);
+  const toolbar = h("div", { class: "ag-toolbar" }, runAllBtn, forceBtn, refreshBtn, workersBox, unskipBtn, h("span", { class: "ag-sep" }), zoomOut, zoomIn, fitBtn, tidyBtn, outputsBtn, h("span", { class: "ag-sep" }), saveBtn, pathLabel, notice);
 
   const fileFilter = h("input", { class: "ag-filter", placeholder: "Filter files…", oninput: () => renderFiles() });
   const fileList = h("div", { class: "ag-files" });
@@ -138,8 +140,8 @@ function render({ model, el }) {
     fileFilter,
     fileList,
     h("div", { class: "ag-hint" }, inVSCode()
-      ? "Drag a file onto the grid. To drop .py files from VS Code's Explorer or your computer, hold Shift as you drop. Drag from an output ● to an input ● to connect. Select cards (Shift-click for more) and press S to skip them in runs. Ctrl/⌘+Z undoes."
-      : "Drag a file onto the grid, or drop .py files from your computer. Drag from an output ● to an input ● to connect. Select cards (Shift-click for more) and press S to skip them in runs. Ctrl/⌘+Z undoes."));
+      ? "Drag a file onto the grid. To drop .py files from VS Code's Explorer or your computer, hold Shift as you drop. Drag from an output ● to an input ● to connect. Click a card to select it (Shift-click for more): what feeds it glows purple, what uses it orange. Double-click a card to read its code. S skips selected cards in runs. Ctrl/⌘+Z undoes."
+      : "Drag a file onto the grid, or drop .py files from your computer. Drag from an output ● to an input ● to connect. Click a card to select it (Shift-click for more): what feeds it glows purple, what uses it orange. Double-click a card to read its code. S skips selected cards in runs. Ctrl/⌘+Z undoes."));
 
   // Edges live in a full-size SVG behind the nodes, drawn in world coordinates through a
   // transformed <g>. (A tiny overflow:visible SVG inside the transformed world gets clipped
@@ -267,14 +269,19 @@ function render({ model, el }) {
     const state = st?.state || "idle";
     const skipped = n.skip || st?.skipped;
     const card = h("div", { class: `ag-node ag-${state}` + (st?.queued && state !== "running" ? " ag-queued" : "") + (skipped ? " ag-skipped" : ""), "data-id": n.id });
-    const head = h("div", { class: "ag-node-head", title: n.doc || n.file },
+    const head = h("div", { class: "ag-node-head", title: `${n.doc || n.file}\nClick to select, double-click to read the code, double-click the name to rename.` },
       h("span", { class: "ag-dot", title: skipped ? "skipped" : state }),
       h("span", { class: "ag-title" }, n.label),
       h("button", { class: "ag-mini ag-code-btn", title: "Read this file's code", onclick: (e) => { e.stopPropagation(); openCode({ id: n.id }); } }, "</>"),
       h("button", { class: "ag-mini ag-skip-btn" + (n.skip ? " ag-on" : ""), title: n.skip ? "Skipped: runs leave this card out and use its last result. Click (or S) to include it again." : "Skip this card in runs and reuse its last result (S)", onclick: (e) => { e.stopPropagation(); toggleSkip(selected.has(n.id) ? [...selected] : [n.id], !n.skip); } }, "⏭"),
       h("button", { class: "ag-mini", title: n.skip ? "Run this card anyway (it stays marked as skipped), plus what it depends on" : "Run this node and everything it depends on", onclick: (e) => { e.stopPropagation(); model.send({ type: "run", id: n.id }); } }, "▶"),
       h("button", { class: "ag-mini", title: "Remove from graph (the file is kept)", onclick: (e) => { e.stopPropagation(); model.send({ type: "remove", id: n.id }); } }, "×"));
-    head.addEventListener("dblclick", (e) => {
+    card.addEventListener("dblclick", (e) => {
+      if (e.target.closest("button, input, textarea, details, .ag-handle, .ag-resize, .ag-chip, .ag-title")) return;
+      e.stopPropagation();
+      openCode({ id: n.id });
+    });
+    head.querySelector(".ag-title").addEventListener("dblclick", (e) => {
       e.stopPropagation();
       const title = head.querySelector(".ag-title");
       const input = h("input", { class: "ag-rename", value: n.label });
@@ -327,7 +334,7 @@ function render({ model, el }) {
           h("div", { class: "ag-preview-label" }, `${k} `, h("span", { class: "ag-type" }, previews[k].type)), previewEl(previews[k], n.id, k)));
       }
       if (st?.stdout) det.append(h("div", { class: "ag-preview" }, h("div", { class: "ag-preview-label" }, "printed"), h("pre", { class: "ag-preview-text ag-stdout" }, st.stdout)));
-      det.addEventListener("toggle", () => outputsOpen.set(n.id, det.open));
+      det.addEventListener("toggle", () => { outputsOpen.set(n.id, det.open); renderOutputsButton(); });
       det.addEventListener("pointerdown", (e) => e.stopPropagation());
       card.append(det);
     }
@@ -349,7 +356,38 @@ function render({ model, el }) {
   function select(id, additive) {
     if (!additive) selected.clear();
     if (id == null) {} else if (additive && selected.has(id)) selected.delete(id); else selected.add(id);
-    for (const [nid, entry] of nodeEls) entry.el.classList.toggle("ag-selected", selected.has(nid));
+    markSelection();
+  }
+
+  // The selected cards' lineage: what feeds them glows purple, what depends on them orange.
+  function lineage(ids, dir) {
+    const next = new Map();
+    for (const e of model.get("edges")) {
+      const [from, to] = dir === "up" ? [e.target, e.source] : [e.source, e.target];
+      if (!next.has(from)) next.set(from, []);
+      next.get(from).push(to);
+    }
+    const seen = new Set(), stack = [...ids];
+    while (stack.length) for (const m of next.get(stack.pop()) || []) if (!seen.has(m)) { seen.add(m); stack.push(m); }
+    return seen;
+  }
+  function markSelection() {
+    const up = selected.size ? lineage(selected, "up") : new Set();
+    const down = selected.size ? lineage(selected, "down") : new Set();
+    for (const [nid, entry] of nodeEls) {
+      const sel = selected.has(nid);
+      entry.el.classList.toggle("ag-selected", sel);
+      entry.el.classList.toggle("ag-upstream", !sel && up.has(nid));
+      entry.el.classList.toggle("ag-downstream", !sel && !up.has(nid) && down.has(nid));
+    }
+    for (const e of model.get("edges")) {
+      const els = edgeEls.get(e.id);
+      if (!els) continue;
+      const inUp = (selected.has(e.target) || up.has(e.target)) && up.has(e.source);
+      const inDown = (selected.has(e.source) || down.has(e.source)) && down.has(e.target);
+      els[0].classList.toggle("ag-edge-up", inUp);
+      els[0].classList.toggle("ag-edge-down", !inUp && inDown);
+    }
   }
 
   function renderSkipButton() {
@@ -361,21 +399,38 @@ function render({ model, el }) {
   function paramChip(n, p) {
     const has = Object.prototype.hasOwnProperty.call(n.params, p.name);
     const text = has ? n.params[p.name] : p.has_default ? p.default : "needs input";
-    const chip = h("span", { class: "ag-chip" + (has ? " ag-set" : p.has_default ? " ag-default" : " ag-required"), title: "Click to set a value (Python literal). Leave empty to reset." }, text);
+    const chip = h("span", { class: "ag-chip" + (has ? " ag-set" : p.has_default ? " ag-default" : " ag-required"),
+      title: `${text}\n\nClick to edit (a Python literal). Leave empty to reset.` }, text);
     chip.addEventListener("pointerdown", (e) => e.stopPropagation());
     chip.addEventListener("click", (e) => {
       e.stopPropagation();
-      const input = h("input", { class: "ag-chip-input", value: has ? n.params[p.name] : "", placeholder: p.has_default ? p.default : "value" });
+      // A text box that shows the whole value, wraps, grows as you type, and can be resized
+      // from its corner. Enter saves, Shift+Enter adds a line, Esc cancels.
+      // starts with the default when there is no value, so it can be tweaked rather than retyped
+      const before = has ? n.params[p.name] : p.has_default ? p.default : "";
+      const width = chip.offsetWidth + 24;
+      const input = h("textarea", { class: "ag-chip-input", rows: "1", spellcheck: "false", placeholder: p.has_default ? p.default : "value" });
+      input.value = before;
+      input.style.width = `${Math.max(240, width)}px`;
       chip.replaceWith(input);
+      const grow = () => { if (!input.dataset.resized) { input.style.height = "auto"; input.style.height = `${input.scrollHeight + 2}px`; } };
+      grow();
       input.focus();
+      input.setSelectionRange(input.value.length, input.value.length);
       let finished = false;
       const done = (commit) => {
         if (finished) return; finished = true;
-        if (commit) model.send({ type: "set_param", id: n.id, name: p.name, value: input.value });
+        if (commit && input.value !== before) model.send({ type: "set_param", id: n.id, name: p.name, value: input.value });
         else input.replaceWith(chip);
       };
-      input.addEventListener("pointerdown", (ev) => ev.stopPropagation());
-      input.addEventListener("keydown", (ev) => { ev.stopPropagation(); if (ev.key === "Enter") done(true); if (ev.key === "Escape") done(false); });
+      input.addEventListener("input", grow);
+      input.addEventListener("pointerdown", (ev) => { ev.stopPropagation(); input.dataset.resized = "1"; });
+      input.addEventListener("dblclick", (ev) => ev.stopPropagation());
+      input.addEventListener("keydown", (ev) => {
+        ev.stopPropagation();
+        if (ev.key === "Enter" && !ev.shiftKey) { ev.preventDefault(); done(true); }
+        if (ev.key === "Escape") done(false);
+      });
       input.addEventListener("blur", () => done(true));
     });
     return chip;
@@ -437,8 +492,9 @@ function render({ model, el }) {
       }
     }
     for (const [id, entry] of nodeEls) if (!seen.has(id)) { ro.unobserve(entry.el); entry.el.remove(); nodeEls.delete(id); selected.delete(id); }
-    for (const [id, entry] of nodeEls) entry.el.classList.toggle("ag-selected", selected.has(id));
+    markSelection();
     renderSkipButton();
+    renderOutputsButton();
     empty.style.display = nodes.length ? "none" : "flex";
     if (firstLayout && nodes.length) { firstLayout = false; pendingFit = true; }
     scheduleLayout();
@@ -529,6 +585,114 @@ function render({ model, el }) {
     return rects.filter((r) => r.x !== r.x0 || r.y !== r.y0).map((r) => ({ id: r.id, x: r.x, y: r.y }));
   }
 
+  // ------------------------------------------------------------ flow order
+  const COL_GAP = 80; // space between a card and the cards it feeds
+  const cardSize = (id) => { const el = nodeEls.get(id)?.el; return el ? { w: el.offsetWidth, h: el.offsetHeight } : { w: 280, h: 160 }; };
+
+  // When a card is dragged past cards that use its outputs, move those (and what they feed)
+  // to the right of it, so data still flows left to right. Sets their pending positions.
+  function pushDependents(id) {
+    const nodes = new Map(model.get("nodes").map((n) => [n.id, placed(n)]));
+    const pos = new Map([...nodes].map(([k, n]) => [k, { x: n.x, y: n.y }]));
+    const parents = new Map();
+    for (const e of model.get("edges")) { if (!parents.has(e.target)) parents.set(e.target, new Set()); parents.get(e.target).add(e.source); }
+    const moved = new Set();
+    const queue = [...lineage([id], "down")];
+    // settle in dependency order: repeat until nothing moves (graphs are small)
+    for (let pass = 0; pass < queue.length + 1; pass++) {
+      let changed = false;
+      for (const t of queue) {
+        let minX = -Infinity;
+        for (const src of parents.get(t) || []) {
+          const sp = pos.get(src);
+          if (sp) minX = Math.max(minX, sp.x + cardSize(src).w + COL_GAP);
+        }
+        const tp = pos.get(t);
+        if (tp && tp.x < minX) { tp.x = Math.ceil(minX / GRID) * GRID; moved.add(t); changed = true; }
+      }
+      if (!changed) break;
+    }
+    const t = performance.now();
+    const out = [];
+    for (const m of moved) {
+      const p = pos.get(m);
+      pendingPos.set(m, { ...(pendingPos.get(m) || {}), x: p.x, y: p.y, t });
+      out.push({ id: m, x: p.x, y: p.y });
+    }
+    return out;
+  }
+
+  // "Tidy up": columns by how many steps feed into each card, in data-flow order, each
+  // column ordered to keep wires short. Starts where the graph's top-left corner is now.
+  function autoLayout() {
+    const nodes = model.get("nodes").map(placed);
+    if (!nodes.length) return;
+    const edges = model.get("edges");
+    const parents = new Map(nodes.map((n) => [n.id, []]));
+    const linked = new Set();
+    for (const e of edges) if (parents.has(e.target) && parents.has(e.source)) { parents.get(e.target).push(e.source); linked.add(e.source); linked.add(e.target); }
+    const rank = new Map();
+    const rankOf = (id, seen = new Set()) => {
+      if (rank.has(id)) return rank.get(id);
+      if (seen.has(id)) return 0;
+      seen.add(id);
+      const r = Math.max(-1, ...parents.get(id).map((p) => rankOf(p, seen))) + 1;
+      rank.set(id, r);
+      return r;
+    };
+    for (const n of nodes) rankOf(n.id);
+    const cols = [];
+    // steps with no wires at all go in the first column, after the connected ones
+    for (const n of [...nodes].sort((a, b) => (linked.has(b.id) - linked.has(a.id)) || a.y - b.y || a.x - b.x)) (cols[rank.get(n.id)] ||= []).push(n.id);
+    const order = new Map();
+    cols.forEach((col, ci) => {
+      if (ci > 0) {
+        // barycenter of the parents' places in earlier columns
+        const key = (id) => { const ps = parents.get(id).filter((p) => order.has(p)); return ps.length ? ps.reduce((a, p) => a + order.get(p), 0) / ps.length : Infinity; };
+        col.sort((a, b) => key(a) - key(b));
+      }
+      col.forEach((id, i) => order.set(id, i));
+    });
+    const x0 = Math.min(...nodes.map((n) => n.x)), y0 = Math.min(...nodes.map((n) => n.y));
+    const ROW_GAP = 40;
+    let x = Math.round(x0 / GRID) * GRID;
+    const moves = [];
+    for (const col of cols) {
+      if (!col) continue;
+      let y = Math.round(y0 / GRID) * GRID, colW = 0;
+      for (const id of col) {
+        const { w, h: ht } = cardSize(id);
+        moves.push({ id, x, y });
+        y += Math.ceil((ht + ROW_GAP) / GRID) * GRID;
+        colW = Math.max(colW, w);
+      }
+      x += Math.ceil((colW + COL_GAP) / GRID) * GRID;
+    }
+    const byId = new Map(nodes.map((n) => [n.id, n]));
+    commitMoves(moves.filter((m) => byId.get(m.id).x !== m.x || byId.get(m.id).y !== m.y));
+    flash("Cards tidied. Ctrl/⌘+Z puts them back.");
+    requestAnimationFrame(() => fit());
+  }
+
+  // One button opens or closes every card's outputs.
+  function allOutputs() { return [...world.querySelectorAll(".ag-node > details.ag-results")]; }
+  function renderOutputsButton() {
+    const dets = allOutputs();
+    const anyOpen = dets.some((d) => d.open);
+    outputsBtn.style.display = dets.length ? "" : "none";
+    outputsBtn.textContent = anyOpen ? "▴ Collapse outputs" : "▾ Expand outputs";
+    outputsBtn.title = anyOpen ? "Close the outputs on every card" : "Open the outputs on every card";
+  }
+  function toggleAllOutputs() {
+    const dets = allOutputs();
+    const open = !dets.some((d) => d.open);
+    for (const det of dets) {
+      outputsOpen.set(det.closest(".ag-node").dataset.id, open);
+      det.open = open;
+    }
+    renderOutputsButton();
+  }
+
   // ------------------------------------------------------------ edges
   function handlePos(nodeId, port, dir) {
     const entry = nodeEls.get(nodeId);
@@ -575,6 +739,7 @@ function render({ model, el }) {
       edgeLayer.append(path, hit);
       edgeEls.set(e.id, [path, hit]);
     }
+    if (selected.size) markSelection();
     if (drag && drag.kind === "wire" && drag.to) {
       edgeLayer.append(s("path", { d: drag.reverse ? curve(drag.to, drag.from) : curve(drag.from, drag.to), class: "ag-edge ag-edge-temp" }));
     }
@@ -689,13 +854,15 @@ function render({ model, el }) {
       if (d.moved) {
         // the dropped card keeps its spot unless it lands on another card; then it slides to the nearest gap
         pendingPos.set(d.id, { ...(pendingPos.get(d.id) || {}), x: d.x, y: d.y, t: performance.now() });
+        const pushed = pushDependents(d.id);
         const nudged = resolveOverlaps(new Set(), new Set([d.id]));
-        const mine = nudged.find((m) => m.id === d.id);
-        commitMoves([{ id: d.id, x: mine?.x ?? d.x, y: mine?.y ?? d.y }, ...nudged.filter((m) => m !== mine)]);
+        const moves = new Map(pushed.map((m) => [m.id, m]));
+        for (const m of nudged) moves.set(m.id, m);
+        const mine = moves.get(d.id);
+        moves.delete(d.id);
+        commitMoves([{ id: d.id, x: mine?.x ?? d.x, y: mine?.y ?? d.y }, ...moves.values()]);
       } else {
-        select(d.id, d.additive); // a click (no drag) selects the card
-        // a plain click on a card also reads its code
-        if (!d.additive && !e.target.closest?.(".ag-node-head")) openCode({ id: d.id });
+        select(d.id, d.additive); // a click (no drag) selects the card; a double-click reads its code
       }
     } else if (d.kind === "resize") {
       nodeEls.get(d.id)?.el.classList.remove("ag-resizing");
