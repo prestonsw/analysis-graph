@@ -169,7 +169,8 @@ The sidebar lists the `.py` files in the folder that holds the graph file.
 * **Keep data flowing left to right:** drag a card past the cards that use its outputs and
   they (and everything after them) move along to stay to its right. **Tidy up** lines all
   cards up in columns by data flow; **Collapse / Expand outputs** opens or closes every
-  card's outputs at once.
+  card's outputs at once. **⤡ Reset sizes** (shown once any card has been resized) puts
+  every card back to its default size, like double-clicking each corner; Ctrl/⌘+Z undoes it.
 * **SQL behind a runner:** when a step is a generic runner whose input names a `.sql` file
   (say `sql_path='sql/rollup.sql'`), or its code mentions one, the card lists that file
   (several files are fine). Double-click the card or click the file to open it, with tabs

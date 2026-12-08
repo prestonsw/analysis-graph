@@ -323,7 +323,7 @@ class GraphWidget(anywidget.AnyWidget):
                 if kind == "move" and msg.get("auto"):
                     self._carry_auto_moves(msg)
                 if undoable and self._snapshot() != before:
-                    self._undo.append((self._UNDOABLE[kind], before))
+                    self._undo.append((msg.get("label") or self._UNDOABLE[kind], before))
                     del self._undo[:-self._HISTORY]
                     self._redo.clear()
         except GraphError as exc:
