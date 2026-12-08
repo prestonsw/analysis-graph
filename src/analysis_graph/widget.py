@@ -30,6 +30,11 @@ class GraphWidget(anywidget.AnyWidget):
     status = traitlets.Dict({}).tag(sync=True)
     files = traitlets.List([]).tag(sync=True)
     graph_path = traitlets.Unicode("").tag(sync=True)
+    #: every change is written to the graph file as it happens (there is a file, autosave on)
+    autosaving = traitlets.Bool(False).tag(sync=True)
+    #: counts saves of the graph file, so the canvas can show "Saved ✓"; save_error says why one failed
+    save_seq = traitlets.Int(0).tag(sync=True)
+    save_error = traitlets.Unicode("").tag(sync=True)
     height = traitlets.Int(620).tag(sync=True)
     notice = traitlets.Dict({}).tag(sync=True)
     #: Jupyter servers that can show the workspace in their file browser (see links.py)
@@ -183,6 +188,7 @@ class GraphWidget(anywidget.AnyWidget):
         ]
         self.edges = [dict(e.to_dict(), id=e.id) for e in g.edges]
         self.graph_path = str(g.path) if g.path else ""
+        self.autosaving = bool(self.autosave and g.path)
 
     def _node_status(self, node_id: str) -> dict:
         n = self.graph.nodes[node_id]
@@ -272,7 +278,11 @@ class GraphWidget(anywidget.AnyWidget):
             try:
                 self.graph.save()
             except OSError as exc:
+                self.save_error = str(exc)
                 self._notify(f"Autosave failed: {exc}", "error")
+            else:
+                self.save_error = ""
+                self.save_seq += 1
 
     def _notify(self, text: str, level: str = "info") -> None:
         self._notice_seq += 1
@@ -579,6 +589,9 @@ class GraphWidget(anywidget.AnyWidget):
         path = msg.get("path") or self.graph.path or "analysis.graph.json"
         saved = self.graph.save(path)
         self.graph_path = str(saved)
+        self.autosaving = bool(self.autosave and self.graph.path)
+        self.save_error = ""
+        self.save_seq += 1
         self._notify(f"Saved {saved.name}")
 
 

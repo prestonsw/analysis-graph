@@ -491,3 +491,9 @@ body.vscode-dark .ag-code.ag-editing { --ag-code-bg: #10171e; }
 .ag-code-grip:hover, .ag-code.ag-resizing-panel .ag-code-grip { background: linear-gradient(to right, transparent 3px, var(--ag-accent) 3px, var(--ag-accent) 6px, transparent 6px); }
 .ag-code.ag-resizing-panel { transition: none; user-select: none; }
 .ag-code { max-width: calc(100% - 120px); }
+/* "Saved ✓" beside the file name: the graph saves itself as you work */
+.ag-save-state { font-size: 13px; padding: 1px 6px; border-radius: 4px; white-space: nowrap; }
+.ag-save-state.ag-saved { color: var(--ag-ok); }
+.ag-save-state.ag-saving { color: var(--ag-muted); }
+.ag-save-state.ag-muted { color: var(--ag-muted); }
+.ag-save-state.ag-error { color: var(--ag-err); background: rgba(192, 57, 43, 0.1); font-weight: 600; }

@@ -157,7 +157,8 @@ The sidebar lists the `.py` files in the folder that holds the graph file.
 * **Parallel:** steps that don't depend on each other run at the same time. The
   **Parallel** menu caps how many (see [Running in parallel](#running-in-parallel)).
 
-The layout, connections and values autosave to the `.graph.json` file, with paths
+The layout, connections and values autosave to the `.graph.json` file as you work (the
+toolbar shows **Saved ✓** beside its name; there is no Save button to remember), with paths
 relative to it, so it can be committed next to your code. Results go in a separate
 folder (see [Saved results](#saved-results)).
 

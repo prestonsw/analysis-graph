@@ -142,14 +142,17 @@ function render({ model, el }) {
   const zoomOut = h("button", { class: "ag-btn ag-icon", title: "Zoom out", onclick: () => zoomAt(1 / 1.2) }, "−");
   // Shown while any card is skipped, so skips are never forgotten about.
   const unskipBtn = h("button", { class: "ag-btn ag-unskip", title: "Include every skipped card in runs again", onclick: () => model.send({ type: "skip", ids: [], skip: false }) });
-  const saveBtn = h("button", { class: "ag-btn", title: "Save graph", onclick: () => model.send({ type: "save" }) }, "Save");
+  // Changes save themselves, so the toolbar only says so. "Save as…" appears only when there is
+  // no graph file yet or autosave is off (a graph made in Python with canvas(autosave=False)).
+  const saveBtn = h("button", { class: "ag-btn", title: "Write the graph to a .graph.json file", onclick: () => model.send({ type: "save" }) }, "Save as…");
+  const saveState = h("span", { class: "ag-save-state" });
   const pathLabel = h("span", { class: "ag-path" });
   const notice = h("span", { class: "ag-notice" });
   // How many steps may run at once. Steps start as soon as their inputs are ready.
   const workersSel = h("select", { class: "ag-select", title: "How many steps can run at the same time. Steps that don't depend on each other run side by side." });
   workersSel.addEventListener("change", () => { model.set("max_workers", Number(workersSel.value)); model.save_changes(); });
   const workersBox = h("label", { class: "ag-workers" }, "Parallel ", workersSel);
-  const toolbar = h("div", { class: "ag-toolbar" }, runAllBtn, forceBtn, refreshBtn, workersBox, unskipBtn, h("span", { class: "ag-sep" }), zoomOut, zoomIn, fitBtn, tidyBtn, outputsBtn, h("span", { class: "ag-sep" }), saveBtn, pathLabel, notice);
+  const toolbar = h("div", { class: "ag-toolbar" }, runAllBtn, forceBtn, refreshBtn, workersBox, unskipBtn, h("span", { class: "ag-sep" }), zoomOut, zoomIn, fitBtn, tidyBtn, outputsBtn, h("span", { class: "ag-sep" }), pathLabel, saveState, saveBtn, notice);
 
   const fileFilter = h("input", { class: "ag-filter", placeholder: "Filter files…", oninput: () => renderFiles() });
   const fileList = h("div", { class: "ag-files" });
@@ -1516,6 +1519,30 @@ function render({ model, el }) {
 
   // ------------------------------------------------------------ wiring
   function sizeRoot() { const hh = model.get("height"); root.style.height = hh > 0 ? `${hh}px` : "100%"; } // 0: fill a tab
+  let savingTimer;
+  function showSaveState(justSaved) {
+    const auto = model.get("autosaving"), err = model.get("save_error");
+    saveBtn.style.display = auto ? "none" : "";
+    saveBtn.textContent = model.get("graph_path") ? "Save" : "Save as…";
+    clearTimeout(savingTimer);
+    if (err) {
+      saveState.className = "ag-save-state ag-error";
+      saveState.textContent = "Not saved";
+      saveState.title = `The last change could not be written to the graph file: ${err}`;
+    } else if (!auto) {
+      saveState.className = "ag-save-state ag-muted";
+      saveState.textContent = model.get("graph_path") ? "Autosave off" : "";
+      saveState.title = "Changes are kept until you press Save.";
+    } else if (justSaved) {
+      saveState.className = "ag-save-state ag-saving";
+      saveState.textContent = "Saving…";
+      savingTimer = setTimeout(() => showSaveState(false), 350);
+    } else {
+      saveState.className = "ag-save-state ag-saved";
+      saveState.textContent = "Saved ✓";
+      saveState.title = `Every change is saved to ${model.get("graph_path")} as you make it.`;
+    }
+  }
   function showPath() { const p = model.get("graph_path"); pathLabel.textContent = p ? p.split(/[\\/]/).pop() : "unsaved"; pathLabel.title = p || "Not saved yet"; }
 
   const handlers = {
@@ -1528,7 +1555,10 @@ function render({ model, el }) {
     "change:status": () => { status = model.get("status") || {}; renderNodes(); refreshViewedImage(); },
     "change:files": () => renderFiles(),
     "change:height": sizeRoot,
-    "change:graph_path": showPath,
+    "change:graph_path": () => { showPath(); showSaveState(false); },
+    "change:autosaving": () => showSaveState(false),
+    "change:save_seq": () => showSaveState(true),
+    "change:save_error": () => showSaveState(false),
     "change:max_workers": renderWorkers,
     "change:auto_workers": renderWorkers,
     "change:notice": () => { const n = model.get("notice"); if (n?.text) flash(n.text, n.level); },
@@ -1536,7 +1566,7 @@ function render({ model, el }) {
   for (const [ev, fn] of Object.entries(handlers)) model.on(ev, fn);
 
   ro.observe(viewport);
-  sizeRoot(); showPath(); applyView(); renderFiles(); renderNodes();
+  sizeRoot(); showPath(); showSaveState(false); applyView(); renderFiles(); renderNodes();
   const io = new IntersectionObserver(() => scheduleLayout());
   io.observe(root);
   if (document.fonts?.ready) document.fonts.ready.then(scheduleLayout);

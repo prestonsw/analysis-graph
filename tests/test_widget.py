@@ -280,3 +280,23 @@ def test_linked_file_change_on_disk_marks_stale(tmp_path, monkeypatch):
     (tmp_path / "q.sql").write_text("SELECT 2;  -- edited in another editor\n")
     g.sync_from_disk()
     assert g["runner"].state == "stale"
+
+
+def test_save_indicator_state(tmp_path):
+    from analysis_graph import Graph
+    from analysis_graph.widget import GraphWidget
+    (tmp_path / "a.py").write_text("def run():\n    return 1\n")
+    w = canvas(tmp_path / "x.graph.json")
+    assert w.autosaving is True
+    seq = w.save_seq
+    send(w, type="add_file", file="a.py", x=0, y=0)
+    assert w.save_seq > seq and w.save_error == ""
+
+    # no file yet: nothing autosaves until "Save as…"
+    loose = GraphWidget(Graph(tmp_path), watch=False)
+    assert loose.autosaving is False
+    send(loose, type="save", path=str(tmp_path / "new.graph.json"))
+    assert loose.autosaving is True and (tmp_path / "new.graph.json").exists()
+
+    off = canvas(tmp_path / "y.graph.json", autosave=False)
+    assert off.autosaving is False
