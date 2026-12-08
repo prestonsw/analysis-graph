@@ -363,3 +363,18 @@ def test_stop_message_when_idle_and_run_only(tmp_path):
     send(w, type="run")
     send(w, type="run", id="b", only=True)
     assert w.notice["text"].startswith("Ran only b")
+
+
+def test_reset_sizes_is_one_undo_step(tmp_path):
+    (tmp_path / "a.py").write_text("def run():\n    return {'v': 1}\n")
+    w = canvas(tmp_path / "x.graph.json")
+    send(w, type="add_file", file="a.py", x=0, y=0)
+    send(w, type="add_file", file="a.py", x=500, y=0)
+    send(w, type="move", moves=[{"id": "a", "x": 0, "y": 0, "w": 600, "h": 400},
+                                {"id": "a_2", "x": 700, "y": 0, "w": 500}])
+    send(w, type="move", label="size reset", moves=[{"id": "a", "x": 0, "y": 0, "w": None, "h": None},
+                                                    {"id": "a_2", "x": 700, "y": 0, "w": None, "h": None}])
+    assert all(n.w is None and n.h is None for n in w.graph.nodes.values())
+    send(w, type="undo")
+    assert w.notice["text"] == "Undid size reset"
+    assert (w.graph.nodes["a"].w, w.graph.nodes["a"].h, w.graph.nodes["a_2"].w) == (600, 400, 500)

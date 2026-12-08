@@ -150,6 +150,7 @@ function render({ model, el }) {
   const forceBtn = h("button", { class: "ag-btn", title: "Re-run every node, ignoring cached results", onclick: () => model.send({ type: "run", force: true }) }, "⟳ Re-run all");
   const refreshBtn = h("button", { class: "ag-btn", title: "Re-read files from disk", onclick: () => { model.send({ type: "refresh" }); if (viewing) requestSource(viewing); } }, "↻ Reload files");
   const fitBtn = h("button", { class: "ag-btn", title: "Fit graph to view", onclick: () => fit() }, "⤢ Fit");
+  const sizesBtn = h("button", { class: "ag-btn", title: "Put every card you resized back to its default size (Ctrl/⌘+Z undoes)", onclick: () => resetSizes() }, "⤡ Reset sizes");
   const tidyBtn = h("button", { class: "ag-btn", title: "Line the cards up in columns, in the order data flows (Ctrl/⌘+Z undoes)", onclick: () => autoLayout() }, "⊞ Tidy up");
   const outputsBtn = h("button", { class: "ag-btn", onclick: () => toggleAllOutputs() }, "▾ Expand outputs");
   const zoomIn = h("button", { class: "ag-btn ag-icon", title: "Zoom in", onclick: () => zoomAt(1.2) }, "+");
@@ -166,7 +167,7 @@ function render({ model, el }) {
   const workersSel = h("select", { class: "ag-select", title: "How many steps can run at the same time. Steps that don't depend on each other run side by side." });
   workersSel.addEventListener("change", () => { model.set("max_workers", Number(workersSel.value)); model.save_changes(); });
   const workersBox = h("label", { class: "ag-workers" }, "Parallel ", workersSel);
-  const toolbar = h("div", { class: "ag-toolbar" }, runAllBtn, stopBtn, forceBtn, refreshBtn, clearBtn, clearAsk, workersBox, unskipBtn, h("span", { class: "ag-sep" }), zoomOut, zoomIn, fitBtn, tidyBtn, outputsBtn, h("span", { class: "ag-sep" }), pathLabel, saveState, saveBtn, notice);
+  const toolbar = h("div", { class: "ag-toolbar" }, runAllBtn, stopBtn, forceBtn, refreshBtn, clearBtn, clearAsk, workersBox, unskipBtn, h("span", { class: "ag-sep" }), zoomOut, zoomIn, fitBtn, tidyBtn, sizesBtn, outputsBtn, h("span", { class: "ag-sep" }), pathLabel, saveState, saveBtn, notice);
 
   const fileFilter = h("input", { class: "ag-filter", placeholder: "Filter files…", oninput: () => renderFiles() });
   const fileList = h("div", { class: "ag-files" });
@@ -633,6 +634,7 @@ function render({ model, el }) {
     markSelection();
     renderStopButton();
     renderClearButton();
+    renderSizesButton();
     renderSkipButton();
     renderOutputsButton();
     empty.style.display = nodes.length ? "none" : "flex";
@@ -654,11 +656,11 @@ function render({ model, el }) {
   }
 
   // auto: a move the canvas made itself (making room for a grown card), which undo skips over
-  function commitMoves(moves, auto = false) {
+  function commitMoves(moves, auto = false, label = null) {
     if (!moves.length) return;
     const t = performance.now();
     for (const m of moves) pendingPos.set(m.id, { ...(pendingPos.get(m.id) || {}), ...m, t });
-    model.send({ type: "move", moves, ...(auto ? { auto: true } : {}) });
+    model.send({ type: "move", moves, ...(auto ? { auto: true } : {}), ...(label ? { label } : {}) });
     renderNodes();
   }
 
@@ -813,6 +815,17 @@ function render({ model, el }) {
     flash("Cards tidied. Ctrl/⌘+Z puts them back.");
     requestAnimationFrame(() => fit());
   }
+
+  // Every resized card back to its default size, like double-clicking each one's corner. Cards
+  // that grow push their neighbours out of the way as usual.
+  function resizedCards() { return model.get("nodes").filter((n) => { const p = placed(n); return p.w || p.h; }); }
+  function resetSizes() {
+    const cards = resizedCards();
+    if (!cards.length) return;
+    commitMoves(cards.map((n) => { const p = placed(n); return { id: n.id, x: p.x, y: p.y, w: null, h: null }; }), false, "size reset");
+    flash(`${cards.length} card${cards.length === 1 ? "" : "s"} back to the default size. Ctrl/⌘+Z puts them back.`);
+  }
+  function renderSizesButton() { sizesBtn.style.display = resizedCards().length ? "" : "none"; }
 
   // One button opens or closes every card's outputs.
   function allOutputs() { return [...world.querySelectorAll(".ag-node > details.ag-results")]; }
