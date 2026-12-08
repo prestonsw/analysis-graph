@@ -727,7 +727,7 @@ function render({ model, el }) {
 
   // ------------------------------------------------------------ flow order
   const COL_GAP = 80; // space between a card and the cards it feeds
-  const cardSize = (id) => { const el = nodeEls.get(id)?.el; return el ? { w: el.offsetWidth, h: el.offsetHeight } : { w: 280, h: 160 }; };
+  const cardSize = (id) => { const el = nodeEls.get(id)?.el; return el ? { w: el.offsetWidth, h: el.offsetHeight } : { w: 420, h: 160 }; };
 
   // When a card is dragged past cards that use its outputs, move those (and what they feed)
   // to the right of it, so data still flows left to right. Sets their pending positions.
