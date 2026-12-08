@@ -16,7 +16,7 @@ import traitlets
 
 from . import links
 from .graph import Graph, GraphError, edit_lock
-from .preview import preview
+from .preview import as_table, preview, table_text
 
 STATIC = Path(__file__).parent / "static"
 
@@ -109,7 +109,8 @@ class GraphWidget(anywidget.AnyWidget):
             self._syncing = False
             self.graph.lock.release()
 
-    _NO_FILE_LOCK = {"run", "source", "image", "image_data", "copy_image", "reveal", "status_sync"}
+    _NO_FILE_LOCK = {"run", "source", "image", "image_data", "copy_image", "table_view", "table_data",
+                     "copy_table", "reveal", "status_sync"}
 
     def _catch_up(self) -> None:
         self._syncing = True
@@ -428,6 +429,54 @@ class GraphWidget(anywidget.AnyWidget):
             self.send({"type": "image_data", "req": msg.get("req"), "error": str(exc)})
             return
         self.send({"type": "image_data", "req": msg.get("req"), "data": data})
+
+    def _table(self, node_id: str, port: str):
+        if node_id not in self.graph.nodes:
+            raise GraphError(f"Unknown node {node_id!r}")
+        df = as_table(self.graph.output(f"{node_id}.{port}"))
+        if df is None:
+            raise GraphError(f"{node_id}.{port} is not a table")
+        return df
+
+    #: rows the side panel shows; "Copy table" copies them all
+    TABLE_VIEW_ROWS = 2000
+
+    def _msg_table_view(self, msg):
+        """The whole table (up to TABLE_VIEW_ROWS rows) for the side panel."""
+        node_id, port = msg["id"], msg["port"]
+        df = self._table(node_id, port)
+        node = self.graph.nodes[node_id]
+        path = self.graph.saved_file(node_id, port)
+        shown = df.iloc[:self.TABLE_VIEW_ROWS]
+        self.send({"type": "table", "id": node_id, "port": port, "label": node.label or node.id,
+                   "rows": int(df.shape[0]), "cols": int(df.shape[1]), "shown": int(len(shown)),
+                   "html": shown.to_html(na_rep="", border=0, classes="ag-table"),
+                   "file": links.display_path(path, self.graph.workspace) if path else None,
+                   "path": str(path) if path else None, "version": node.cache_key})
+
+    def _msg_table_data(self, msg):
+        """Every row as TSV and HTML, for the canvas to put on the clipboard."""
+        try:
+            df = self._table(msg["id"], msg["port"])
+            tsv, html, rows = table_text(df)
+            total = int(df.shape[0])
+        except Exception as exc:
+            self.send({"type": "table_data", "req": msg.get("req"), "error": str(exc)})
+            return
+        self.send({"type": "table_data", "req": msg.get("req"), "tsv": tsv, "html": html,
+                   "rows": rows, "total": total})
+
+    def _msg_copy_table(self, msg):
+        """Copy a table from Python, for when the canvas can't use the clipboard."""
+        df = self._table(msg["id"], msg["port"])
+        tsv, _html, rows = table_text(df)
+        try:
+            links.copy_text_to_clipboard(tsv)
+        except (OSError, subprocess.SubprocessError) as exc:
+            self._notify(f"Couldn't copy the table: {exc}", "error")
+            return
+        more = f" (the first {rows:,} of {len(df):,})" if rows < len(df) else ""
+        self._notify(f"Copied {rows:,} rows{more}. Paste into Google Sheets or Excel.")
 
     def _msg_copy_image(self, msg):
         """Put an output's image on the computer's clipboard from Python, for when the canvas

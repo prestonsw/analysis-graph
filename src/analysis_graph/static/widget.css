@@ -202,10 +202,13 @@ body.vscode-high-contrast .ag-root {
 
 .ag-node-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
-  padding: 6px 6px 2px 10px;
+  gap: 2px 8px;
+  padding: 8px 8px 2px 12px;
 }
+/* the actions sit on their own row under the name */
+.ag-node-actions { flex: 0 0 100%; display: flex; gap: 2px; margin-left: -6px; }
 .ag-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ag-stale); flex: none; }
 .ag-done .ag-dot { background: var(--ag-ok); }
 .ag-error .ag-dot { background: var(--ag-err); }
@@ -214,8 +217,8 @@ body.vscode-high-contrast .ag-root {
 .ag-node.ag-queued { border-color: var(--ag-run); border-style: dashed; }
 .ag-queued .ag-dot { background: transparent; box-shadow: inset 0 0 0 1.5px var(--ag-run); }
 .ag-elapsed { color: var(--ag-run); font-family: inherit; }
-.ag-title { flex: 1; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ag-rename { flex: 1; font: inherit; font-weight: 600; min-width: 0; }
+.ag-title { flex: 1; min-width: 0; font-size: 19px; line-height: 1.25; font-weight: 650; overflow-wrap: anywhere; }
+.ag-rename { flex: 1; font: inherit; font-size: 19px; font-weight: 600; min-width: 0; }
 .ag-mini {
   border: none;
   background: transparent;
@@ -228,8 +231,8 @@ body.vscode-high-contrast .ag-root {
   padding: 0;
 }
 .ag-mini:hover { background: var(--ag-accent-soft); color: var(--ag-accent); }
-.ag-node-file { padding: 0 10px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12.5px; color: var(--ag-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ag-node-doc { padding: 2px 10px 0; font-size: 13px; color: var(--ag-muted); }
+.ag-node-file { padding: 0 12px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12.5px; color: var(--ag-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ag-node-doc { padding: 2px 12px 0; font-size: 13px; color: var(--ag-muted); }
 
 .ag-ports { display: flex; justify-content: space-between; gap: 8px; padding: 8px 0 8px; }
 .ag-inputs, .ag-outputs { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
@@ -497,3 +500,13 @@ body.vscode-dark .ag-code.ag-editing { --ag-code-bg: #10171e; }
 .ag-save-state.ag-saving { color: var(--ag-muted); }
 .ag-save-state.ag-muted { color: var(--ag-muted); }
 .ag-save-state.ag-error { color: var(--ag-err); background: rgba(192, 57, 43, 0.1); font-weight: 600; }
+/* ------------------------------------------------------------ tables */
+.ag-table-actions { float: right; display: inline-flex; gap: 2px; }
+.ag-root .ag-link-btn { border: none; background: none; color: var(--ag-accent); cursor: pointer; font: 12px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; padding: 0 4px; border-radius: 3px; }
+.ag-root .ag-link-btn:hover { background: var(--ag-accent-soft); }
+.ag-table-view { padding: 0 0 12px; font-size: 13px; }
+.ag-table-view table { border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.ag-table-view th, .ag-table-view td { padding: 3px 10px; border-bottom: 1px solid var(--ag-border); text-align: right; white-space: nowrap; }
+.ag-table-view thead th { position: sticky; top: 0; background: var(--ag-panel); box-shadow: inset 0 -1px 0 var(--ag-border); z-index: 1; }
+.ag-table-view tbody th { color: var(--ag-muted); font-weight: 400; }
+.ag-table-view tbody tr:hover td { background: var(--ag-accent-soft); }
