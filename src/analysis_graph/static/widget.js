@@ -140,8 +140,8 @@ function render({ model, el }) {
     fileFilter,
     fileList,
     h("div", { class: "ag-hint" }, inVSCode()
-      ? "Drag a file onto the grid. To drop .py files from VS Code's Explorer or your computer, hold Shift as you drop. Drag from an output ● to an input ● to connect. Click a card to select it (Shift-click for more): what feeds it glows purple, what uses it orange. Double-click a card to read its code. S skips selected cards in runs. Ctrl/⌘+Z undoes."
-      : "Drag a file onto the grid, or drop .py files from your computer. Drag from an output ● to an input ● to connect. Click a card to select it (Shift-click for more): what feeds it glows purple, what uses it orange. Double-click a card to read its code. S skips selected cards in runs. Ctrl/⌘+Z undoes."));
+      ? "Drag a file onto the grid. To drop .py files from VS Code's Explorer or your computer, hold Shift as you drop. Drag from an output ● to an input ● to connect. Click a card to select it (Shift-click for more): what feeds it glows purple, what uses it orange, the rest fades to grey. Double-click a card to read its code. S skips selected cards in runs. Ctrl/⌘+Z undoes."
+      : "Drag a file onto the grid, or drop .py files from your computer. Drag from an output ● to an input ● to connect. Click a card to select it (Shift-click for more): what feeds it glows purple, what uses it orange, the rest fades to grey. Double-click a card to read its code. S skips selected cards in runs. Ctrl/⌘+Z undoes."));
 
   // Edges live in a full-size SVG behind the nodes, drawn in world coordinates through a
   // transformed <g>. (A tiny overflow:visible SVG inside the transformed world gets clipped
@@ -379,6 +379,8 @@ function render({ model, el }) {
       entry.el.classList.toggle("ag-selected", sel);
       entry.el.classList.toggle("ag-upstream", !sel && up.has(nid));
       entry.el.classList.toggle("ag-downstream", !sel && !up.has(nid) && down.has(nid));
+      // cards the selection neither depends on nor affects fade back
+      entry.el.classList.toggle("ag-unrelated", selected.size > 0 && !sel && !up.has(nid) && !down.has(nid));
     }
     for (const e of model.get("edges")) {
       const els = edgeEls.get(e.id);
@@ -387,6 +389,7 @@ function render({ model, el }) {
       const inDown = (selected.has(e.source) || down.has(e.source)) && down.has(e.target);
       els[0].classList.toggle("ag-edge-up", inUp);
       els[0].classList.toggle("ag-edge-down", !inUp && inDown);
+      els[0].classList.toggle("ag-edge-unrelated", selected.size > 0 && !inUp && !inDown);
     }
   }
 
