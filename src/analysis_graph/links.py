@@ -117,6 +117,32 @@ def copy_png_to_clipboard(png: bytes) -> None:
             threading.Timer(10, lambda: tmp.unlink(missing_ok=True)).start()
 
 
+def copy_text_to_clipboard(text: str) -> None:
+    """Put text on this computer's clipboard (for "Copy table" when the page can't)."""
+    data = text.encode("utf-8")
+    if sys.platform == "darwin":
+        cmd = ["pbcopy"]
+    elif sys.platform.startswith("win"):
+        # clip.exe mangles non-ASCII text; PowerShell reads UTF-8 from stdin
+        cmd = ["powershell", "-NoProfile", "-Command",
+               "[Console]::InputEncoding=[Text.Encoding]::UTF8; Set-Clipboard -Value ([Console]::In.ReadToEnd())"]
+    elif shutil.which("wl-copy"):
+        cmd = ["wl-copy", "--type", "text/plain;charset=utf-8"]
+    elif shutil.which("xclip"):
+        cmd = ["xclip", "-selection", "clipboard"]
+    else:
+        raise OSError("No clipboard tool found (install wl-clipboard or xclip)")
+    if cmd[0] in ("wl-copy", "xclip"):  # they keep running to serve the clipboard
+        proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL, start_new_session=True)
+        proc.stdin.write(data)
+        proc.stdin.close()
+        return
+    done = subprocess.run(cmd, input=data, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=30)
+    if done.returncode != 0:
+        raise OSError(f"Copying failed: {done.stderr.decode(errors='replace').strip()[:200]}")
+
+
 def display_path(path: Path, workspace: Path) -> str:
     """``path`` relative to the workspace when it is inside it, else absolute (posix)."""
     try:

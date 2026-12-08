@@ -142,14 +142,17 @@ function render({ model, el }) {
   const zoomOut = h("button", { class: "ag-btn ag-icon", title: "Zoom out", onclick: () => zoomAt(1 / 1.2) }, "−");
   // Shown while any card is skipped, so skips are never forgotten about.
   const unskipBtn = h("button", { class: "ag-btn ag-unskip", title: "Include every skipped card in runs again", onclick: () => model.send({ type: "skip", ids: [], skip: false }) });
-  const saveBtn = h("button", { class: "ag-btn", title: "Save graph", onclick: () => model.send({ type: "save" }) }, "Save");
+  // Changes save themselves, so the toolbar only says so. "Save as…" appears only when there is
+  // no graph file yet or autosave is off (a graph made in Python with canvas(autosave=False)).
+  const saveBtn = h("button", { class: "ag-btn", title: "Write the graph to a .graph.json file", onclick: () => model.send({ type: "save" }) }, "Save as…");
+  const saveState = h("span", { class: "ag-save-state" });
   const pathLabel = h("span", { class: "ag-path" });
   const notice = h("span", { class: "ag-notice" });
   // How many steps may run at once. Steps start as soon as their inputs are ready.
   const workersSel = h("select", { class: "ag-select", title: "How many steps can run at the same time. Steps that don't depend on each other run side by side." });
   workersSel.addEventListener("change", () => { model.set("max_workers", Number(workersSel.value)); model.save_changes(); });
   const workersBox = h("label", { class: "ag-workers" }, "Parallel ", workersSel);
-  const toolbar = h("div", { class: "ag-toolbar" }, runAllBtn, forceBtn, refreshBtn, workersBox, unskipBtn, h("span", { class: "ag-sep" }), zoomOut, zoomIn, fitBtn, tidyBtn, outputsBtn, h("span", { class: "ag-sep" }), saveBtn, pathLabel, notice);
+  const toolbar = h("div", { class: "ag-toolbar" }, runAllBtn, forceBtn, refreshBtn, workersBox, unskipBtn, h("span", { class: "ag-sep" }), zoomOut, zoomIn, fitBtn, tidyBtn, outputsBtn, h("span", { class: "ag-sep" }), pathLabel, saveState, saveBtn, notice);
 
   const fileFilter = h("input", { class: "ag-filter", placeholder: "Filter files…", oninput: () => renderFiles() });
   const fileList = h("div", { class: "ag-files" });
@@ -326,11 +329,12 @@ function render({ model, el }) {
     const card = h("div", { class: `ag-node ag-${state}` + (st?.queued && state !== "running" ? " ag-queued" : "") + (skipped ? " ag-skipped" : ""), "data-id": n.id });
     const head = h("div", { class: "ag-node-head", title: `${n.doc || n.file}\nClick to select, double-click to read the code, double-click the name to rename.` },
       h("span", { class: "ag-dot", title: skipped ? "skipped" : state }),
-      h("span", { class: "ag-title" }, n.label),
+      h("span", { class: "ag-title", title: n.label }, n.label),
+      h("div", { class: "ag-node-actions" },
       h("button", { class: "ag-mini ag-code-btn", title: n.linked?.length ? `Read ${n.linked[0].file.split("/").pop()} (and the .py in the next tab)` : "Read this file's code", onclick: (e) => { e.stopPropagation(); openMain(n); } }, "</>"),
       h("button", { class: "ag-mini ag-skip-btn" + (n.skip ? " ag-on" : ""), title: n.skip ? "Skipped: runs leave this card out and use its last result. Click (or S) to include it again." : "Skip this card in runs and reuse its last result (S)", onclick: (e) => { e.stopPropagation(); toggleSkip(selected.has(n.id) ? [...selected] : [n.id], !n.skip); } }, "⏭"),
       h("button", { class: "ag-mini", title: n.skip ? "Run this card anyway (it stays marked as skipped), plus what it depends on" : "Run this node and everything it depends on", onclick: (e) => { e.stopPropagation(); model.send({ type: "run", id: n.id }); } }, "▶"),
-      h("button", { class: "ag-mini", title: "Remove from graph (the file is kept)", onclick: (e) => { e.stopPropagation(); model.send({ type: "remove", id: n.id }); } }, "×"));
+      h("button", { class: "ag-mini", title: "Remove from graph (the file is kept)", onclick: (e) => { e.stopPropagation(); model.send({ type: "remove", id: n.id }); } }, "×")));
     card.addEventListener("dblclick", (e) => {
       if (e.target.closest("button, input, textarea, details, .ag-handle, .ag-resize, .ag-chip, .ag-title")) return;
       e.stopPropagation();
@@ -394,9 +398,14 @@ function render({ model, el }) {
       for (const k of keys) {
         const saved = st.files?.[k];
         const isImg = previews[k].kind === "png";
+        const isTable = !!previews[k].table;
         det.append(h("div", { class: "ag-preview", title: saved ? `Saved to ${saved.file}. Right-click to copy or find it.` : isImg ? "Right-click to copy the image." : null,
-          oncontextmenu: (e) => { e.stopPropagation(); if (saved || isImg) showMenu(e, { id: n.id, port: k, image: isImg }); } },
-          h("div", { class: "ag-preview-label" }, `${k} `, h("span", { class: "ag-type" }, previews[k].type)), previewEl(previews[k], n.id, k)));
+          oncontextmenu: (e) => { e.stopPropagation(); if (saved || isImg || isTable) showMenu(e, { id: n.id, port: k, image: isImg, table: isTable }); } },
+          h("div", { class: "ag-preview-label" }, `${k} `, h("span", { class: "ag-type" }, previews[k].type),
+            isTable ? h("span", { class: "ag-table-actions" },
+              h("button", { class: "ag-link-btn", title: "See every row in the side panel", onclick: (e) => { e.stopPropagation(); openCode({ id: n.id, port: k, table: true }); } }, "⤢ Open"),
+              h("button", { class: "ag-link-btn", title: "Copy every row, to paste into Google Sheets or Excel", onclick: (e) => { e.stopPropagation(); copyTable({ id: n.id, port: k }); } }, "⧉ Copy")) : null),
+          previewEl(previews[k], n.id, k)));
       }
       if (st?.stdout) det.append(h("div", { class: "ag-preview" }, h("div", { class: "ag-preview-label" }, "printed"), h("pre", { class: "ag-preview-text ag-stdout" }, st.stdout)));
       det.addEventListener("toggle", () => { outputsOpen.set(n.id, det.open); renderOutputsButton(); });
@@ -1069,6 +1078,7 @@ function render({ model, el }) {
   let lastCode = "";
   let viewingVersion = null;
   function requestSource(target) {
+    if (target.table) { model.send({ type: "table_view", id: target.id, port: target.port }); return; }
     if (target.port) model.send({ type: "image", id: target.id, port: target.port });
     else model.send({ type: "source", ...target });
   }
@@ -1102,7 +1112,8 @@ function render({ model, el }) {
     if (!leaveEdit()) return;
     viewing = target;
     viewingVersion = null;
-    copyBtn.style.display = target.port ? "none" : "";
+    copyBtn.style.display = target.port && !target.table ? "none" : "";
+    copyBtn.textContent = target.table ? "Copy table" : "Copy";
     setEditing(false);
     editBtn.style.display = "none"; // shown once the code arrives
     codePanel.classList.add("ag-open");
@@ -1156,6 +1167,21 @@ function render({ model, el }) {
     const scroll = codeBody.scrollTop;
     codeBody.replaceChildren(h("div", { class: "ag-code-grid" }, gutter, code));
     codeBody.scrollTop = scroll;
+  }
+
+  function showTable(msg) {
+    if (!viewing?.table || viewing.id !== msg.id || viewing.port !== msg.port) return;
+    viewingVersion = msg.version;
+    codeTitle.textContent = `${msg.label} · ${msg.port}`;
+    const more = msg.shown < msg.rows ? ` · showing the first ${msg.shown.toLocaleString()}; Copy takes all` : "";
+    codeFile.textContent = `${msg.rows.toLocaleString()} rows × ${msg.cols} columns${more}`;
+    codeFile.title = msg.path || "";
+    const box = h("div", { class: "ag-table-view" });
+    box.innerHTML = msg.html; // made by pandas, which escapes cell text
+    box.addEventListener("contextmenu", (e) => showMenu(e, { id: msg.id, port: msg.port, table: true }));
+    codeBody.replaceChildren(box);
+    copyBtn.style.display = "";
+    copyBtn.textContent = "Copy table";
   }
 
   function showImage(msg) {
@@ -1329,6 +1355,7 @@ function render({ model, el }) {
   }
 
   async function copyCode() {
+    if (viewing?.table) return copyTable(viewing);
     const text = editing && editor ? editor.ta.value : lastCode;
     try { await navigator.clipboard.writeText(text); flash("Code copied"); }
     catch { flash("Copy failed: select the code and copy it instead", "error"); }
@@ -1352,6 +1379,8 @@ function render({ model, el }) {
     } else if (msg?.type === "source") { onSourceSaved(msg); showSource(msg); }
     else if (msg?.type === "image") showImage(msg);
     else if (msg?.type === "image_data") onImageData(msg);
+    else if (msg?.type === "table_data") onTableData(msg);
+    else if (msg?.type === "table") showTable(msg);
   };
   codeFile.addEventListener("contextmenu", (e) => { if (viewing && (!viewing.port || status[viewing.id]?.files?.[viewing.port])) showMenu(e, viewing); });
 
@@ -1375,10 +1404,15 @@ function render({ model, el }) {
   function showMenu(e, target) {
     const tf = targetFile(target);
     const isImage = !!target.port && (target.image || tf?.image);
-    if (!tf && !isImage) return;
+    const isTable = !!target.port && !!target.table;
+    if (!tf && !isImage && !isTable) return;
     e.preventDefault(); e.stopPropagation();
     const items = [];
     if (isImage) items.push(["Copy image", () => copyImage(target)]);
+    if (isTable) {
+      items.push(["Copy table (all rows)", () => copyTable(target)]);
+      if (!(viewing?.table && viewing.id === target.id && viewing.port === target.port)) items.push(["Open table", () => openCode({ id: target.id, port: target.port, table: true })]);
+    }
     if (!tf) {} else if (host() === "jupyterlab") {
       // A tab in JupyterLab: open files and show them in the file browser of the same window.
       const sp = serverPath(tf.file);
@@ -1439,6 +1473,43 @@ function render({ model, el }) {
     if (done) { imageRequests.delete(msg.req); done(msg); }
   }
   const pngBlob = (b64) => new Blob([Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))], { type: "image/png" });
+
+  // Copy a whole table so it pastes into Google Sheets (or Excel) as cells: HTML for
+  // spreadsheets, tab-separated text for everything else. Python sends every row.
+  const tableRequests = new Map();
+  function fetchTable(target) {
+    const req = ++imageReq;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => { tableRequests.delete(req); reject(new Error("timed out")); }, 60000);
+      tableRequests.set(req, (msg) => { clearTimeout(timer); msg.error ? reject(new Error(msg.error)) : resolve(msg); });
+      model.send({ type: "table_data", id: target.id, port: target.port, req });
+    });
+  }
+  function onTableData(msg) {
+    const done = tableRequests.get(msg.req);
+    if (done) { tableRequests.delete(msg.req); done(msg); }
+  }
+  async function copyTable(target) {
+    flash("Copying table…");
+    const data = fetchTable(target);
+    let copied = false;
+    try {
+      if (!navigator.clipboard?.write || typeof ClipboardItem === "undefined") throw new Error("no clipboard API");
+      await navigator.clipboard.write([new ClipboardItem({
+        "text/plain": data.then((d) => new Blob([d.tsv], { type: "text/plain" })),
+        "text/html": data.then((d) => new Blob([d.html], { type: "text/html" })),
+      })]);
+      copied = true;
+    } catch (err) {
+      if (/not a table|Unknown node/.test(String(err?.message))) { flash(String(err.message), "error"); return; }
+      model.send({ type: "copy_table", id: target.id, port: target.port }); // Python copies it and says how it went
+    }
+    if (copied) {
+      const d = await data;
+      const more = d.rows < d.total ? ` (the first ${d.rows.toLocaleString()} of ${d.total.toLocaleString()})` : "";
+      flash(`Copied ${d.rows.toLocaleString()} rows${more}. Paste into Google Sheets or Excel.`);
+    }
+  }
 
   async function copyImage(target) {
     flash("Copying image…");
@@ -1516,6 +1587,30 @@ function render({ model, el }) {
 
   // ------------------------------------------------------------ wiring
   function sizeRoot() { const hh = model.get("height"); root.style.height = hh > 0 ? `${hh}px` : "100%"; } // 0: fill a tab
+  let savingTimer;
+  function showSaveState(justSaved) {
+    const auto = model.get("autosaving"), err = model.get("save_error");
+    saveBtn.style.display = auto ? "none" : "";
+    saveBtn.textContent = model.get("graph_path") ? "Save" : "Save as…";
+    clearTimeout(savingTimer);
+    if (err) {
+      saveState.className = "ag-save-state ag-error";
+      saveState.textContent = "Not saved";
+      saveState.title = `The last change could not be written to the graph file: ${err}`;
+    } else if (!auto) {
+      saveState.className = "ag-save-state ag-muted";
+      saveState.textContent = model.get("graph_path") ? "Autosave off" : "";
+      saveState.title = "Changes are kept until you press Save.";
+    } else if (justSaved) {
+      saveState.className = "ag-save-state ag-saving";
+      saveState.textContent = "Saving…";
+      savingTimer = setTimeout(() => showSaveState(false), 350);
+    } else {
+      saveState.className = "ag-save-state ag-saved";
+      saveState.textContent = "Saved ✓";
+      saveState.title = `Every change is saved to ${model.get("graph_path")} as you make it.`;
+    }
+  }
   function showPath() { const p = model.get("graph_path"); pathLabel.textContent = p ? p.split(/[\\/]/).pop() : "unsaved"; pathLabel.title = p || "Not saved yet"; }
 
   const handlers = {
@@ -1528,7 +1623,10 @@ function render({ model, el }) {
     "change:status": () => { status = model.get("status") || {}; renderNodes(); refreshViewedImage(); },
     "change:files": () => renderFiles(),
     "change:height": sizeRoot,
-    "change:graph_path": showPath,
+    "change:graph_path": () => { showPath(); showSaveState(false); },
+    "change:autosaving": () => showSaveState(false),
+    "change:save_seq": () => showSaveState(true),
+    "change:save_error": () => showSaveState(false),
     "change:max_workers": renderWorkers,
     "change:auto_workers": renderWorkers,
     "change:notice": () => { const n = model.get("notice"); if (n?.text) flash(n.text, n.level); },
@@ -1536,7 +1634,7 @@ function render({ model, el }) {
   for (const [ev, fn] of Object.entries(handlers)) model.on(ev, fn);
 
   ro.observe(viewport);
-  sizeRoot(); showPath(); applyView(); renderFiles(); renderNodes();
+  sizeRoot(); showPath(); showSaveState(false); applyView(); renderFiles(); renderNodes();
   const io = new IntersectionObserver(() => scheduleLayout());
   io.observe(root);
   if (document.fonts?.ready) document.fonts.ready.then(scheduleLayout);

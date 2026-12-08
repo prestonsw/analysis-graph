@@ -26,7 +26,10 @@ def preview(value: Any, dpi: int = 80) -> dict:
             return {"kind": "png", "data": png, "type": type_name}
         html_repr = _html(value)
         if html_repr:
-            return {"kind": "html", "data": html_repr, "type": type_name}
+            out = {"kind": "html", "data": html_repr, "type": type_name}
+            if as_table(value) is not None:
+                out["table"] = True  # the canvas offers "Open table" and "Copy table"
+            return out
         text = repr(value)
     except Exception as exc:  # a broken repr should never break the canvas
         text = f"<preview failed: {exc}>"
@@ -68,3 +71,40 @@ def _html(value: Any) -> str | None:
         if isinstance(data, str) and len(data) <= MAX_HTML:
             return data
     return None
+
+
+def as_table(value: Any):
+    """``value`` as a pandas DataFrame when it is a table (a DataFrame or Series), else None."""
+    mod = type(value).__module__ or ""
+    if not mod.startswith("pandas"):
+        return None
+    if hasattr(value, "columns") and hasattr(value, "to_csv"):
+        return value
+    if hasattr(value, "to_frame"):
+        try:
+            return value.to_frame()
+        except Exception:
+            return None
+    return None
+
+
+#: "Copy table" stops here; Google Sheets takes about 10 million cells, browsers far fewer
+MAX_COPY_CELLS = 2_000_000
+
+
+def table_text(df) -> tuple[str, str, int]:
+    """A table as ``(tsv, html, rows copied)`` for the clipboard. Google Sheets (and Excel)
+    paste the HTML as cells; apps that only take text get tab-separated values, with cells
+    holding tabs, newlines or quotes quoted the way spreadsheets expect."""
+    import pandas as pd
+
+    keep_index = not (isinstance(df.index, pd.RangeIndex) and df.index.name is None)
+    cols = max(1, df.shape[1] + (df.index.nlevels if keep_index else 0))
+    rows = min(len(df), max(1, MAX_COPY_CELLS // cols))
+    part = df.iloc[:rows]
+    try:
+        tsv = part.to_csv(sep="\t", index=keep_index, lineterminator="\n")
+    except TypeError:  # pandas before 1.5
+        tsv = part.to_csv(sep="\t", index=keep_index, line_terminator="\n")
+    html = part.to_html(index=keep_index, na_rep="", border=0)
+    return tsv, '<meta charset="utf-8">' + html, rows

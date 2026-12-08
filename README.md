@@ -122,6 +122,11 @@ The sidebar lists the `.py` files in the folder that holds the graph file.
   **Copy image**, then paste it into Slack, a doc, an email or a slide. Where the page
   isn't allowed to put images on the clipboard, Python copies it on your computer instead
   (on Linux that needs `wl-clipboard` or `xclip`).
+* **Copy a table to Google Sheets:** a table output (a pandas DataFrame, such as a CSV
+  you loaded) has **⤢ Open** and **⧉ Copy** next to its name. Open shows every row in the
+  side panel (the first 2,000). Copy, or right-click the table ▸ **Copy table (all rows)**,
+  puts every row on the clipboard as tab-separated text and as an HTML table, so pasting
+  into Google Sheets or Excel fills one cell per value, with commas and quotes intact.
 * **Find a file:** right-click a card, a sidebar file, or a saved output for
   **Show in Jupyter file browser** (opens a browser tab with the file selected),
   **Show in Finder / File Explorer** (when the kernel runs on your computer, as it does in
@@ -157,7 +162,8 @@ The sidebar lists the `.py` files in the folder that holds the graph file.
 * **Parallel:** steps that don't depend on each other run at the same time. The
   **Parallel** menu caps how many (see [Running in parallel](#running-in-parallel)).
 
-The layout, connections and values autosave to the `.graph.json` file, with paths
+The layout, connections and values autosave to the `.graph.json` file as you work (the
+toolbar shows **Saved ✓** beside its name; there is no Save button to remember), with paths
 relative to it, so it can be committed next to your code. Results go in a separate
 folder (see [Saved results](#saved-results)).
 

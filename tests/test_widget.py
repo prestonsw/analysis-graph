@@ -1,3 +1,4 @@
+import pytest
 from analysis_graph import Graph, canvas
 from analysis_graph.widget import GraphWidget
 
@@ -280,3 +281,69 @@ def test_linked_file_change_on_disk_marks_stale(tmp_path, monkeypatch):
     (tmp_path / "q.sql").write_text("SELECT 2;  -- edited in another editor\n")
     g.sync_from_disk()
     assert g["runner"].state == "stale"
+
+
+def test_save_indicator_state(tmp_path):
+    from analysis_graph import Graph
+    from analysis_graph.widget import GraphWidget
+    (tmp_path / "a.py").write_text("def run():\n    return 1\n")
+    w = canvas(tmp_path / "x.graph.json")
+    assert w.autosaving is True
+    seq = w.save_seq
+    send(w, type="add_file", file="a.py", x=0, y=0)
+    assert w.save_seq > seq and w.save_error == ""
+
+    # no file yet: nothing autosaves until "Save as…"
+    loose = GraphWidget(Graph(tmp_path), watch=False)
+    assert loose.autosaving is False
+    send(loose, type="save", path=str(tmp_path / "new.graph.json"))
+    assert loose.autosaving is True and (tmp_path / "new.graph.json").exists()
+
+    off = canvas(tmp_path / "y.graph.json", autosave=False)
+    assert off.autosaving is False
+
+
+def test_copy_and_open_table(tmp_path, monkeypatch):
+    pd = pytest.importorskip("pandas")
+    from analysis_graph import links
+
+    (tmp_path / "t.py").write_text("def run():\n    return {'rows': 1}\n")
+    w = canvas(tmp_path / "x.graph.json")
+    send(w, type="add_file", file="t.py", x=0, y=0)
+    df = pd.DataFrame({"name": ["Ann", 'say "hi"', "tab\there", None],
+                       "amount": [1.5, 2, 3, 4]})
+    w.graph.nodes["t"].outputs = {"rows": df, "n": 3}
+    w.graph.nodes["t"].state = "done"
+    sent = []
+    monkeypatch.setattr(w, "send", lambda m: sent.append(m))
+
+    send(w, type="table_data", id="t", port="rows", req=3)
+    msg = sent[-1]
+    assert msg["req"] == 3 and msg["rows"] == 4 and msg["total"] == 4
+    lines = msg["tsv"].split("\n")
+    assert lines[0] == "name\tamount" and lines[1] == "Ann\t1.5"
+    # quotes and tabs inside a cell are quoted so Sheets keeps them in one cell
+    assert lines[2] == '"say ""hi"""\t2.0' and lines[3] == '"tab\there"\t3.0'
+    assert "<table" in msg["html"] and msg["html"].startswith('<meta charset="utf-8">')
+
+    send(w, type="table_data", id="t", port="n", req=4)
+    assert sent[-1]["req"] == 4 and "not a table" in sent[-1]["error"]
+
+    send(w, type="table_view", id="t", port="rows")
+    view = sent[-1]
+    assert view["type"] == "table" and (view["rows"], view["cols"], view["shown"]) == (4, 2, 4)
+    assert "Ann" in view["html"]
+
+    copied = []
+    monkeypatch.setattr(links, "copy_text_to_clipboard", copied.append)
+    send(w, type="copy_table", id="t", port="rows")
+    assert copied == [msg["tsv"]] and w.notice["text"].startswith("Copied 4 rows.")
+
+
+def test_table_text_keeps_named_index():
+    pd = pytest.importorskip("pandas")
+    from analysis_graph.preview import table_text
+
+    df = pd.DataFrame({"v": [1, 2]}, index=pd.Index(["a", "b"], name="key"))
+    tsv, _html, rows = table_text(df)
+    assert tsv.split("\n")[:3] == ["key\tv", "a\t1", "b\t2"] and rows == 2
