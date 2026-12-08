@@ -3,12 +3,12 @@
 
 ```mermaid
 flowchart LR
-  s_generate["<b>generate</b><br/><small>generate.py</small>"]
-  s_smooth_short["<b>smooth_short</b><br/><small>smooth.py</small>"]
-  s_smooth_long["<b>smooth_long</b><br/><small>smooth.py</small>"]
-  s_summarize["<b>summarize</b><br/><small>summarize.py</small>"]
-  s_compare["<b>compare</b><br/><small>compare.py</small>"]
-  s_plot["<b>plot</b><br/><small>plot.py</small>"]
+  s_generate["generate<br/>generate.py"]
+  s_smooth_short["smooth_short<br/>smooth.py"]
+  s_smooth_long["smooth_long<br/>smooth.py"]
+  s_summarize["summarize<br/>summarize.py"]
+  s_compare["compare<br/>compare.py"]
+  s_plot["plot<br/>plot.py"]
   s_generate -- "values" --> s_smooth_short
   s_generate -- "values" --> s_smooth_long
   s_generate -- "values" --> s_summarize
@@ -17,18 +17,14 @@ flowchart LR
   s_generate -- "values → raw" --> s_plot
   s_smooth_short -- "smoothed → short" --> s_plot
   s_smooth_long -- "smoothed → long" --> s_plot
-  click s_generate "https://github.com/prestonsw/analysis-graph/blob/HEAD/examples/nodes/generate.py" "nodes/generate.py"
-  click s_smooth_short "https://github.com/prestonsw/analysis-graph/blob/HEAD/examples/nodes/smooth.py" "nodes/smooth.py"
-  click s_smooth_long "https://github.com/prestonsw/analysis-graph/blob/HEAD/examples/nodes/smooth.py" "nodes/smooth.py"
-  click s_summarize "https://github.com/prestonsw/analysis-graph/blob/HEAD/examples/nodes/summarize.py" "nodes/summarize.py"
-  click s_compare "https://github.com/prestonsw/analysis-graph/blob/HEAD/examples/nodes/compare.py" "nodes/compare.py"
-  click s_plot "https://github.com/prestonsw/analysis-graph/blob/HEAD/examples/nodes/plot.py" "nodes/plot.py"
 ```
 
-- **generate**: [nodes/generate.py](nodes/generate.py) - Simulate a noisy random-walk signal.
-- **smooth_short**: [nodes/smooth.py](nodes/smooth.py) - Moving-average smoothing. Drop it on the grid twice to compare window sizes.
-- **smooth_long**: [nodes/smooth.py](nodes/smooth.py) - Moving-average smoothing. Drop it on the grid twice to compare window sizes.
-- **summarize**: [nodes/summarize.py](nodes/summarize.py) - Basic descriptive statistics.
-- **compare**: [nodes/compare.py](nodes/compare.py) - How far apart are two series on average?
-- **plot**: [nodes/plot.py](nodes/plot.py) - Plot the raw signal against its smoothed versions (needs matplotlib).
+| Step | Code | Inputs | Outputs | What it does |
+| --- | --- | --- | --- | --- |
+| **generate** | [generate.py](nodes/generate.py) |  | `values` | Simulate a noisy random-walk signal. |
+| **smooth_short** | [smooth.py](nodes/smooth.py) | `values` ← generate<br>`window = 5` | `smoothed` | Moving-average smoothing. Drop it on the grid twice to compare window sizes. |
+| **smooth_long** | [smooth.py](nodes/smooth.py) | `values` ← generate<br>`window = 30` | `smoothed` | Moving-average smoothing. Drop it on the grid twice to compare window sizes. |
+| **summarize** | [summarize.py](nodes/summarize.py) | `values` ← generate | `stats` | Basic descriptive statistics. |
+| **compare** | [compare.py](nodes/compare.py) | `a` ← smooth_short.smoothed<br>`b` ← smooth_long.smoothed | `mean_abs_diff` | How far apart are two series on average? |
+| **plot** | [plot.py](nodes/plot.py) | `raw` ← generate.values<br>`short` ← smooth_short.smoothed<br>`long` ← smooth_long.smoothed | `figure` | Plot the raw signal against its smoothed versions (needs matplotlib). |
 <!-- analysis-graph:end demo.graph.json -->
