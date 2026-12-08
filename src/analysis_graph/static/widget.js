@@ -49,6 +49,36 @@ const PY_BUILTINS = new Set("abs all any bool bytes callable chr dict dir divmod
 const PY_TOKEN = /(#[^\n]*)|([rbuRBUfF]{0,2}(?:"""[\s\S]*?(?:"""|$(?![\s\S]))|'\'\'[\s\S]*?(?:'\'\'|$(?![\s\S]))|"(?:\\.|[^"\\\n])*"?|'(?:\\.|[^'\\\n])*'?))|(@[\w.]+)|(\b(?:0[xob][\da-f_]+|\d[\d_]*\.?[\d_]*(?:e[+-]?\d+)?j?|\.\d[\d_]*(?:e[+-]?\d+)?j?)\b)|([A-Za-z_]\w*)/gi;
 const escHtml = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
+// The same for SQL (and plain text for other linked files).
+const SQL_KEYWORDS = new Set(("select from where and or not in is null as join left right inner outer full cross on group by order having limit offset " +
+  "union all distinct insert into values update set delete create replace table view with case when then else end between like ilike " +
+  "exists cast over partition qualify asc desc true false if temporary temp merge using matched lateral flatten pivot unpivot window rows range " +
+  "preceding following current row interval date timestamp").split(" "));
+const SQL_TOKEN = /(--[^\n]*|\/\*[\s\S]*?(?:\*\/|$(?![\s\S])))|('(?:''|[^'])*'?)|("(?:""|[^"])*"?)|(\b\d+(?:\.\d+)?\b)|([A-Za-z_][\w$]*)(\s*\()?/g;
+function highlightSql(code) {
+  let out = "", last = 0, m;
+  SQL_TOKEN.lastIndex = 0;
+  while ((m = SQL_TOKEN.exec(code))) {
+    if (m[0] === "") { SQL_TOKEN.lastIndex++; continue; }
+    out += escHtml(code.slice(last, m.index));
+    last = m.index + m[0].length;
+    if (m[1]) out += `<span class="c1">${escHtml(m[1])}</span>`;
+    else if (m[2]) out += `<span class="s1">${escHtml(m[2])}</span>`;
+    else if (m[3]) out += escHtml(m[3]); // quoted identifier
+    else if (m[4]) out += `<span class="mi">${m[4]}</span>`;
+    else {
+      const w = m[5], cls = SQL_KEYWORDS.has(w.toLowerCase()) ? "k" : m[6] ? "nf" : "";
+      out += (cls ? `<span class="${cls}">${escHtml(w)}</span>` : escHtml(w)) + escHtml(m[6] || "");
+    }
+  }
+  return out + escHtml(code.slice(last));
+}
+function highlightFor(file, code) {
+  if (!file || file.endsWith(".py")) return highlightPy(code);
+  if (/\.(sql|hql|prql)$/i.test(file)) return highlightSql(code);
+  return escHtml(code);
+}
+
 function highlightPy(code) {
   let out = "", last = 0, prevWord = "", m;
   PY_TOKEN.lastIndex = 0;
@@ -157,6 +187,7 @@ function render({ model, el }) {
   const codeTitle = h("div", { class: "ag-code-title" });
   const codeFile = h("div", { class: "ag-code-file" });
   const codeBody = h("div", { class: "ag-code-body", tabindex: "0" });
+  const codeTabs = h("div", { class: "ag-code-tabs" }); // the card's .py and the files it links to
   const copyBtn = h("button", { class: "ag-btn", title: "Copy the code", onclick: () => copyCode() }, "Copy");
   const editBtn = h("button", { class: "ag-btn", title: "Edit this file", onclick: () => startEdit() }, "✎ Edit");
   const saveCodeBtn = h("button", { class: "ag-btn ag-primary", style: "display:none", title: "Save to the .py file (Ctrl/⌘+S)", onclick: () => saveEdit() }, "Save");
@@ -164,10 +195,34 @@ function render({ model, el }) {
   const reloadCodeBtn = h("button", { class: "ag-btn", title: "Re-read this file from disk", onclick: () => viewing && requestSource(viewing) }, "↻");
   const codePanel = h("div", { class: "ag-code", "aria-hidden": "true" },
     h("div", { class: "ag-code-head" },
-      h("div", { class: "ag-code-names" }, codeTitle, codeFile),
+      h("div", { class: "ag-code-names" }, codeTitle, codeFile, codeTabs),
       editBtn, saveCodeBtn, cancelBtn, copyBtn, reloadCodeBtn,
       h("button", { class: "ag-btn ag-icon", title: "Close (Esc)", onclick: () => closeCode() }, "×")),
     codeBody);
+  // Drag the panel's left edge to make it wider or narrower; the width is remembered.
+  const PANEL_KEY = "analysis-graph:code-width";
+  const codeGrip = h("div", { class: "ag-code-grip", title: "Drag to resize the panel. Double-click to reset." });
+  codePanel.append(codeGrip);
+  const setPanelWidth = (w) => { codePanel.style.width = w ? `${w}px` : ""; };
+  try { setPanelWidth(Number(localStorage.getItem(PANEL_KEY)) || 0); } catch {}
+  codeGrip.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault(); e.stopPropagation();
+    codeGrip.setPointerCapture(e.pointerId);
+    codePanel.classList.add("ag-resizing-panel");
+    const right = codePanel.getBoundingClientRect().right;
+    const max = () => Math.max(320, body.clientWidth - 120);
+    const move = (ev) => setPanelWidth(Math.round(Math.min(max(), Math.max(280, right - ev.clientX))));
+    const up = () => {
+      codeGrip.removeEventListener("pointermove", move);
+      codeGrip.removeEventListener("pointerup", up);
+      codePanel.classList.remove("ag-resizing-panel");
+      try { localStorage.setItem(PANEL_KEY, String(codePanel.offsetWidth)); } catch {}
+    };
+    codeGrip.addEventListener("pointermove", move);
+    codeGrip.addEventListener("pointerup", up);
+  });
+  codeGrip.addEventListener("dblclick", () => { setPanelWidth(0); try { localStorage.removeItem(PANEL_KEY); } catch {} });
   const body = h("div", { class: "ag-body" }, sidebar, viewport, codePanel);
   try { if (localStorage.getItem(SIDE_KEY) === "1") setSidebar(true, false); } catch {}
   const root = h("div", { class: "ag-root" }, toolbar, body);
@@ -272,14 +327,14 @@ function render({ model, el }) {
     const head = h("div", { class: "ag-node-head", title: `${n.doc || n.file}\nClick to select, double-click to read the code, double-click the name to rename.` },
       h("span", { class: "ag-dot", title: skipped ? "skipped" : state }),
       h("span", { class: "ag-title" }, n.label),
-      h("button", { class: "ag-mini ag-code-btn", title: "Read this file's code", onclick: (e) => { e.stopPropagation(); openCode({ id: n.id }); } }, "</>"),
+      h("button", { class: "ag-mini ag-code-btn", title: n.linked?.length ? `Read ${n.linked[0].file.split("/").pop()} (and the .py in the next tab)` : "Read this file's code", onclick: (e) => { e.stopPropagation(); openMain(n); } }, "</>"),
       h("button", { class: "ag-mini ag-skip-btn" + (n.skip ? " ag-on" : ""), title: n.skip ? "Skipped: runs leave this card out and use its last result. Click (or S) to include it again." : "Skip this card in runs and reuse its last result (S)", onclick: (e) => { e.stopPropagation(); toggleSkip(selected.has(n.id) ? [...selected] : [n.id], !n.skip); } }, "⏭"),
       h("button", { class: "ag-mini", title: n.skip ? "Run this card anyway (it stays marked as skipped), plus what it depends on" : "Run this node and everything it depends on", onclick: (e) => { e.stopPropagation(); model.send({ type: "run", id: n.id }); } }, "▶"),
       h("button", { class: "ag-mini", title: "Remove from graph (the file is kept)", onclick: (e) => { e.stopPropagation(); model.send({ type: "remove", id: n.id }); } }, "×"));
     card.addEventListener("dblclick", (e) => {
       if (e.target.closest("button, input, textarea, details, .ag-handle, .ag-resize, .ag-chip, .ag-title")) return;
       e.stopPropagation();
-      openCode({ id: n.id });
+      openMain(n);
     });
     head.querySelector(".ag-title").addEventListener("dblclick", (e) => {
       e.stopPropagation();
@@ -297,6 +352,16 @@ function render({ model, el }) {
       title: st?.has_result ? "Runs leave this step out. The steps below it use its last result." : "Runs leave this step out, and it has no result yet, so the steps below it can't run." },
       st?.has_result ? "Skipped · using last result" : "Skipped · no result yet"));
     if (n.doc) card.append(h("div", { class: "ag-node-doc" }, n.doc));
+    // The scripts this step runs, e.g. the .sql a generic runner .py executes. Click to open.
+    if (n.linked?.length) {
+      card.append(h("div", { class: "ag-linked" }, n.linked.map((l) => h("button", {
+        class: "ag-linked-file" + (viewing?.file === l.file && viewing?.owner === n.id ? " ag-on" : ""),
+        title: `${l.file}${l.input ? ` (from the ${l.input} input)` : " (named in the code)"}. Click to read and edit it.`,
+        onclick: (e) => { e.stopPropagation(); openCode({ file: l.file, owner: n.id }); },
+        onpointerdown: (e) => e.stopPropagation(),
+        ondblclick: (e) => e.stopPropagation(),
+      }, h("span", { class: "ag-linked-icon" }, fileIcon(l.file)), h("span", { class: "ag-linked-name" }, l.file.split("/").pop())))));
+    }
 
     const ins = h("div", { class: "ag-inputs" });
     for (const p of n.inputs) {
@@ -345,8 +410,15 @@ function render({ model, el }) {
     }
     card.addEventListener("pointerdown", (e) => startNodeDrag(e, n.id));
     card.addEventListener("contextmenu", (e) => showMenu(e, { id: n.id }));
-    if (viewing?.id === n.id) card.classList.add("ag-viewing");
+    if (viewing && (viewing.id || viewing.owner) === n.id) card.classList.add("ag-viewing");
     return card;
+  }
+
+  const fileIcon = (f) => (/\.(sql|hql|prql)$/i.test(f) ? "🗄" : /\.(ya?ml|json|toml|ini|cfg)$/i.test(f) ? "⚙" : "📄");
+  // A card's main script: the first file it links to (its SQL), else its own .py.
+  function openMain(n) {
+    const first = n.linked?.[0];
+    openCode(first ? { file: first.file, owner: n.id } : { id: n.id });
   }
 
   function toggleSkip(ids, skip) {
@@ -1001,12 +1073,32 @@ function render({ model, el }) {
     else model.send({ type: "source", ...target });
   }
 
+  const viewingCard = () => (viewing ? viewing.id || viewing.owner : null);
   function markViewing() {
-    for (const [id, entry] of nodeEls) entry.el.classList.toggle("ag-viewing", viewing?.id === id);
+    for (const [id, entry] of nodeEls) {
+      entry.el.classList.toggle("ag-viewing", viewingCard() === id);
+      for (const b of entry.el.querySelectorAll(".ag-linked-file")) b.classList.remove("ag-on");
+    }
+    if (viewing?.owner) {
+      const n = model.get("nodes").find((m) => m.id === viewing.owner);
+      const i = n?.linked?.findIndex((l) => l.file === viewing.file) ?? -1;
+      if (i >= 0) nodeEls.get(viewing.owner)?.el.querySelectorAll(".ag-linked-file")[i]?.classList.add("ag-on");
+    }
+    renderTabs();
+  }
+
+  function renderTabs() {
+    const n = viewingCard() && !viewing.port ? model.get("nodes").find((m) => m.id === viewingCard()) : null;
+    if (!n || !n.linked?.length) { codeTabs.replaceChildren(); codeTabs.style.display = "none"; return; }
+    const tabs = [...n.linked.map((l) => ({ label: l.file.split("/").pop(), title: l.file, target: { file: l.file, owner: n.id }, on: viewing.owner === n.id && viewing.file === l.file })),
+      { label: n.file.split("/").pop(), title: `${n.file} (the step's Python)`, target: { id: n.id }, on: viewing.id === n.id }];
+    codeTabs.style.display = "";
+    codeTabs.replaceChildren(...tabs.map((t) => h("button", { class: "ag-code-tab" + (t.on ? " ag-on" : ""), title: t.title,
+      onclick: () => openCode(t.target) }, h("span", { class: "ag-linked-icon" }, t.target.id ? "🐍" : fileIcon(t.target.file)), t.label)));
   }
 
   function openCode(target) {
-    if (viewing && viewing.id === target.id && viewing.file === target.file && viewing.port === target.port && codePanel.classList.contains("ag-open")) return;
+    if (viewing && viewing.id === target.id && viewing.file === target.file && viewing.port === target.port && viewing.owner === target.owner && codePanel.classList.contains("ag-open")) return;
     if (!leaveEdit()) return;
     viewing = target;
     viewingVersion = null;
@@ -1019,7 +1111,7 @@ function render({ model, el }) {
     codeFile.textContent = "Loading…";
     markViewing();
     requestSource(target);
-    if (target.id) revealNode(target.id);
+    if (target.id || target.owner) revealNode(target.id || target.owner);
   }
 
   // Pan so the node being read is not hidden under the panel.
@@ -1145,7 +1237,7 @@ function render({ model, el }) {
     const text = ta.value;
     const n = text.split("\n").length;
     if (gutter.childElementCount !== n) gutter.replaceChildren(...Array.from({ length: n }, (_, i) => h("div", {}, String(i + 1))));
-    pre.innerHTML = highlightPy(text) + "\n"; // trailing newline keeps the last empty line's height
+    pre.innerHTML = highlightFor(viewing.id ? ".py" : viewing.file, text) + "\n"; // trailing newline keeps the last empty line's height
     codeFile.textContent = `${viewing.file || model.get("nodes").find((m) => m.id === viewing.id)?.file || ""} · ${n} line${n === 1 ? "" : "s"}${isDirty() ? " · unsaved" : ""}`;
   }
 
@@ -1429,7 +1521,8 @@ function render({ model, el }) {
   const handlers = {
     "change:nodes": () => {
       renderNodes(); renderFiles();
-      if (viewing?.id && !model.get("nodes").some((n) => n.id === viewing.id)) closeCode(); // node removed
+      if (viewingCard() && !model.get("nodes").some((n) => n.id === viewingCard())) closeCode(); // node removed
+      else renderTabs();
     },
     "change:edges": () => renderNodes(),
     "change:status": () => { status = model.get("status") || {}; renderNodes(); refreshViewedImage(); },

@@ -176,6 +176,8 @@ class GraphWidget(anywidget.AnyWidget):
                 "params": {k: _param_repr(v) for k, v in n.params.items()},
                 "spec_error": n.spec.error,
                 "skip": n.skip,
+                # .sql (and other script) files the step points at: shown and editable on the card
+                "linked": [{"input": name, "file": file} for name, file in g.linked_files(n.id)],
             }
             for n in g.nodes.values()
         ]
@@ -510,8 +512,7 @@ class GraphWidget(anywidget.AnyWidget):
             file, label = node.file, node.label or node.id
         else:
             file = msg["file"]
-            if file not in self.graph.python_files():
-                raise GraphError(f"Not a Python file in the workspace: {file}")
+            self._check_viewable(file)
             label = None
         path = self.graph.resolve(file)
         try:
@@ -525,8 +526,18 @@ class GraphWidget(anywidget.AnyWidget):
             "path": str(path),
             "label": label,
             "code": code,
-            "html": highlight_python(code),
+            "html": highlight_python(code, file),
         })
+
+    def _linked_owners(self, path: Path) -> list[str]:
+        return [nid for nid in self.graph.nodes
+                if any(self.graph.resolve(f) == path for _n, f in self.graph.linked_files(nid))]
+
+    def _check_viewable(self, file: str) -> None:
+        """The side panel opens workspace .py files and the files cards link to, nothing else."""
+        if file in self.graph.python_files() or self._linked_owners(self.graph.resolve(file)):
+            return
+        raise GraphError(f"Not a Python file in the workspace or a file a step uses: {file}")
 
     def _msg_save_source(self, msg):
         """Write code edited in the side panel back to its .py file.
@@ -536,8 +547,8 @@ class GraphWidget(anywidget.AnyWidget):
         """
         node_id = msg.get("id")
         file = self.graph.nodes[node_id].file if node_id else msg["file"]
-        if not node_id and file not in self.graph.python_files():
-            raise GraphError(f"Not a Python file in the workspace: {file}")
+        if not node_id:
+            self._check_viewable(file)
         path = self.graph.resolve(file)
         try:
             current = path.read_text(encoding="utf-8")
@@ -554,6 +565,10 @@ class GraphWidget(anywidget.AnyWidget):
             if self.graph.resolve(node.file) == path:
                 self.graph.refresh(nid)
                 self.graph._mark_stale(nid)
+        # and every card that runs this file as its SQL (or other linked script)
+        for nid in self._linked_owners(path):
+            if self.graph.nodes[nid].state == "done":
+                self.graph._mark_stale(nid)
         self._push_structure()
         self._push_status()
         self._autosave()
@@ -567,8 +582,9 @@ class GraphWidget(anywidget.AnyWidget):
         self._notify(f"Saved {saved.name}")
 
 
-def highlight_python(code: str) -> list[str] | None:
-    """Syntax-highlight Python as one HTML string per line, or None without Pygments.
+def highlight_python(code: str, filename: str | None = None) -> list[str] | None:
+    """Syntax-highlight Python (or, given a filename, whatever language its suffix says,
+    e.g. SQL) as one HTML string per line, or None without Pygments.
 
     Pygments ships with IPython, so it is present in any Jupyter kernel. Each line is
     closed on its own, so the viewer can put line numbers beside it.
@@ -582,7 +598,15 @@ def highlight_python(code: str) -> list[str] | None:
     from html import escape
 
     lines: list[str] = [""]
-    for ttype, value in lex(code, PythonLexer(stripnl=False, ensurenl=False)):
+    lexer = None
+    if filename and not filename.endswith(".py"):
+        try:
+            from pygments.lexers import get_lexer_for_filename
+            lexer = get_lexer_for_filename(filename, stripnl=False, ensurenl=False)
+        except Exception:  # unknown suffix: plain text
+            from pygments.lexers import TextLexer
+            lexer = TextLexer(stripnl=False, ensurenl=False)
+    for ttype, value in lex(code, lexer or PythonLexer(stripnl=False, ensurenl=False)):
         cls = ""
         t = ttype
         while t not in STANDARD_TYPES and t.parent is not None:

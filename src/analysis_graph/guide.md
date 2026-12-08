@@ -119,6 +119,12 @@ typo in a port name only shows up later as a broken wire. This is the format:
 }
 ```
 
+A step can be a generic runner that executes a script named by an input, e.g.
+`def run(sql_path="sql/rollup.sql")`. Any unwired input whose value names an existing
+`.sql` (or `.yaml`, `.json`, `.sh`, …) file, and any such path written in the step's code,
+counts as a linked file: the canvas shows it on the card, and its contents are part of the
+step's cache key, so changing the SQL marks the step stale.
+
 `file` is relative to the graph file. `params` holds values for unwired inputs. Each input
 takes at most one wire; an output can feed any number of inputs. No cycles. `x`/`y` place
 the card (about 300 px wide, and up to 340 px tall with a plot showing). Optional `w`/`h`

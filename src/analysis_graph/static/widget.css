@@ -467,3 +467,27 @@ body.vscode-dark .ag-code.ag-editing { --ag-code-bg: #10171e; }
 /* the selected card itself glows green */
 .ag-root { --ag-sel: #22a65a; }
 .ag-node.ag-selected { border-color: var(--ag-sel); box-shadow: 0 0 0 3px rgba(34, 166, 90, 0.3), 0 0 20px rgba(34, 166, 90, 0.5); }
+/* ------------------------------------------------------------ linked scripts (.sql etc.) */
+.ag-linked { display: flex; flex-wrap: wrap; gap: 4px; padding: 6px 10px 0; }
+.ag-root .ag-linked-file {
+  display: inline-flex; align-items: center; gap: 5px; max-width: 100%;
+  padding: 2px 8px; border: 1px solid var(--ag-border); border-radius: 12px;
+  background: var(--ag-accent-soft); color: var(--ag-ink); cursor: pointer;
+  font: 12.5px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+.ag-root .ag-linked-file:hover, .ag-root .ag-linked-file.ag-on { border-color: var(--ag-accent); color: var(--ag-accent); }
+.ag-linked-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ag-linked-icon { font-size: 12px; flex: none; }
+.ag-code-tabs { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+.ag-root .ag-code-tab {
+  display: inline-flex; align-items: center; gap: 5px; padding: 3px 10px;
+  border: 1px solid var(--ag-border); border-radius: 5px; background: var(--ag-panel); color: var(--ag-muted);
+  font: 12.5px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; cursor: pointer;
+}
+.ag-root .ag-code-tab:hover { border-color: var(--ag-accent); color: var(--ag-ink); }
+.ag-root .ag-code-tab.ag-on { border-color: var(--ag-accent); background: var(--ag-accent-soft); color: var(--ag-accent); font-weight: 600; }
+/* the code panel's resizable edge */
+.ag-code-grip { position: absolute; left: -4px; top: 0; bottom: 0; width: 9px; cursor: ew-resize; z-index: 2; touch-action: none; }
+.ag-code-grip:hover, .ag-code.ag-resizing-panel .ag-code-grip { background: linear-gradient(to right, transparent 3px, var(--ag-accent) 3px, var(--ag-accent) 6px, transparent 6px); }
+.ag-code.ag-resizing-panel { transition: none; user-select: none; }
+.ag-code { max-width: calc(100% - 120px); }
