@@ -118,6 +118,12 @@ The sidebar lists the `.py` files in the folder that holds the graph file.
   its next line; a long call into a library finishes in the background, and its result is
   thrown away (`graph.stop()` / `graph.stop("id")` from another thread in Python). In a
   notebook, use the kernel's stop button instead: the kernel can't hear the canvas mid-run.
+* **Clear results:** right-click a card ▸ **Clear results** (or select several first) to
+  forget its outputs, printed output or error. The cards below it are marked stale. **⌫
+  Clear all** in the toolbar clears every card, after a second click to confirm. Ctrl/⌘+Z
+  brings cleared results back: the saved files wait in `<name>.results/.trash/` and are
+  deleted when the canvas closes (`graph.clear_results(...)` / `graph.restore_results(token)`
+  in Python).
 * **Errors:** a failed card shows the traceback lines from its own file. **Show full
   traceback** adds the lines inside the libraries it called, and **⧉ Copy** copies it.
 * **Skip steps:** ⏭ on a card, or select cards (click, Shift-click for more) and press
