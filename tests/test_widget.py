@@ -1,3 +1,4 @@
+import pytest
 from analysis_graph import Graph, canvas
 from analysis_graph.widget import GraphWidget
 
@@ -303,7 +304,7 @@ def test_save_indicator_state(tmp_path):
 
 
 def test_copy_and_open_table(tmp_path, monkeypatch):
-    import pandas as pd
+    pd = pytest.importorskip("pandas")
     from analysis_graph import links
 
     (tmp_path / "t.py").write_text("def run():\n    return {'rows': 1}\n")
@@ -340,7 +341,7 @@ def test_copy_and_open_table(tmp_path, monkeypatch):
 
 
 def test_table_text_keeps_named_index():
-    import pandas as pd
+    pd = pytest.importorskip("pandas")
     from analysis_graph.preview import table_text
 
     df = pd.DataFrame({"v": [1, 2]}, index=pd.Index(["a", "b"], name="key"))
