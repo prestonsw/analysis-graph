@@ -329,7 +329,7 @@ function render({ model, el }) {
     const card = h("div", { class: `ag-node ag-${state}` + (st?.queued && state !== "running" ? " ag-queued" : "") + (skipped ? " ag-skipped" : ""), "data-id": n.id });
     const head = h("div", { class: "ag-node-head", title: `${n.doc || n.file}\nClick to select, double-click to read the code, double-click the name to rename.` },
       h("span", { class: "ag-dot", title: skipped ? "skipped" : state }),
-      h("span", { class: "ag-title" }, n.label),
+      h("span", { class: "ag-title", title: n.label }, n.label),
       h("div", { class: "ag-node-actions" },
       h("button", { class: "ag-mini ag-code-btn", title: n.linked?.length ? `Read ${n.linked[0].file.split("/").pop()} (and the .py in the next tab)` : "Read this file's code", onclick: (e) => { e.stopPropagation(); openMain(n); } }, "</>"),
       h("button", { class: "ag-mini ag-skip-btn" + (n.skip ? " ag-on" : ""), title: n.skip ? "Skipped: runs leave this card out and use its last result. Click (or S) to include it again." : "Skip this card in runs and reuse its last result (S)", onclick: (e) => { e.stopPropagation(); toggleSkip(selected.has(n.id) ? [...selected] : [n.id], !n.skip); } }, "⏭"),

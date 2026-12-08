@@ -209,7 +209,7 @@ body.vscode-high-contrast .ag-root {
 }
 /* the actions sit on their own row under the name */
 .ag-node-actions { flex: 0 0 100%; display: flex; gap: 2px; margin-left: -6px; }
-.ag-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ag-stale); flex: none; }
+.ag-dot { align-self: flex-start; margin-top: 8px; width: 8px; height: 8px; border-radius: 50%; background: var(--ag-stale); flex: none; }
 .ag-done .ag-dot { background: var(--ag-ok); }
 .ag-error .ag-dot { background: var(--ag-err); }
 .ag-running .ag-dot { background: var(--ag-run); }
@@ -217,7 +217,7 @@ body.vscode-high-contrast .ag-root {
 .ag-node.ag-queued { border-color: var(--ag-run); border-style: dashed; }
 .ag-queued .ag-dot { background: transparent; box-shadow: inset 0 0 0 1.5px var(--ag-run); }
 .ag-elapsed { color: var(--ag-run); font-family: inherit; }
-.ag-title { flex: 1; min-width: 0; font-size: 19px; line-height: 1.25; font-weight: 650; overflow-wrap: anywhere; }
+.ag-title { flex: 1; min-width: 0; font-size: 19px; line-height: 1.25; font-weight: 650; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
 .ag-rename { flex: 1; font: inherit; font-size: 19px; font-weight: 600; min-width: 0; }
 .ag-mini {
   border: none;
