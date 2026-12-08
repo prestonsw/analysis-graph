@@ -205,6 +205,7 @@ class GraphWidget(anywidget.AnyWidget):
             "skipped": self.graph.is_skipped(node_id),
             "has_result": self.graph.has_result(node_id),
             "error": n.error,
+            "trace": n.trace[-20000:] if n.trace else None,
             "stdout": n.stdout[-4000:],
             "duration": n.duration,
             "previews": (self._previews(node_id)
@@ -291,6 +292,9 @@ class GraphWidget(anywidget.AnyWidget):
 
     # ------------------------------------------------------ JS -> python
     def _on_frontend_msg(self, _widget, msg: dict, _buffers) -> None:
+        if msg.get("type") == "stop":  # mid-run: must not wait for the run's lock
+            self._msg_stop(msg)
+            return
         handler = getattr(self, f"_msg_{msg.get('type', '')}", None)
         if handler is None:
             return
@@ -538,9 +542,40 @@ class GraphWidget(anywidget.AnyWidget):
         elif not msg.get("skip", True):
             self.graph.unskip()
 
+    def _msg_stop(self, msg):
+        """Stop the run in progress, or one running step. Comes straight here, not queued
+        behind the run (see ``server.CanvasSocket``)."""
+        node_id = msg.get("id")
+        try:
+            stopping = self.graph.stop(node_id)
+        except Exception as exc:
+            traceback.print_exc()
+            self._notify(f"Couldn't stop: {exc}", "error")
+            return
+        if not stopping:
+            self._notify("Nothing is running")
+        elif node_id:
+            self._notify(f"Stopping {node_id}…")
+        else:
+            self._notify("Stopping the run…")
+
     def _msg_run(self, msg):
         target = msg.get("id")
-        self.graph.run(*( [target] if target else [] ), force=bool(msg.get("force")))
+        if target and msg.get("only"):
+            self.graph.run_only(target)
+            node = self.graph.nodes.get(target)
+            if self.graph.stopped:
+                self._notify("Run stopped")
+            elif node is None or node.state == "done":
+                self._notify(f"Ran only {target}, with the last results of the steps above it")
+            else:
+                self._notify(f"{'Blocked' if node.state == 'blocked' else 'Error in'}: {target}", "error")
+            return
+        else:
+            self.graph.run(*( [target] if target else [] ), force=bool(msg.get("force")))
+        if self.graph.stopped:
+            self._notify("Run stopped")
+            return
         failed = [n.id for n in self.graph.nodes.values() if n.state == "error"]
         skipped = self.graph.skipped
         note = f" ({len(skipped)} skipped)" if skipped and not target else ""

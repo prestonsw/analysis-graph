@@ -294,3 +294,20 @@ def test_example_pipeline_runs_against_a_fake(tmp_path):
     created = [s for s, _, _ in server.statements if s.startswith("CREATE")]
     assert len(created) == 3 and len(server.connections) == 1
     assert "FROM analytics.drivers.recent_orders o" in server.statements[-1][0]
+
+
+def test_cancel_running_only_for_one_thread():
+    server = FakeServer(delay=0.5)
+    sf = server.session()
+    threads = [threading.Thread(target=sf.query, args=(f"SELECT * FROM t{i}",)) for i in range(2)]
+    for t in threads:
+        t.start()
+    for _ in range(100):
+        if len(sf._running) == 2:
+            break
+        time.sleep(0.01)
+    assert sf.cancel_running(threads[0].ident) == 1
+    for t in threads:
+        t.join()
+    cancels = [s for s in server.statements if "CANCEL_QUERY" in s[0]]
+    assert len(cancels) == 1

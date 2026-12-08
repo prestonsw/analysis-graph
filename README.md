@@ -107,6 +107,19 @@ The sidebar lists the `.py` files in the folder that holds the graph file.
 * **Run:** **Run all**, or ▶ on one node to run it plus everything it depends on.
   Nodes whose code, values and inputs haven't changed are skipped. **Re-run all** ignores
   that cache.
+* **Run only one card:** ⌥/Alt-click ▶, or right-click the card ▸ **Run only this card**.
+  It runs that card alone, even if it is unchanged, using the last results of the cards
+  above it instead of running them again (`graph.run_only("id")` in Python). If a card it
+  reads from has no result yet, it is blocked and says which one.
+* **Stop:** while a run is going, a red **■ Stop** button appears next to Run all, and
+  each running card's ▶ turns into ■. The toolbar button stops the whole run; a card's ■
+  stops just that card (the rest of the run goes on, and the cards below it wait).
+  Snowflake queries the stopped steps are waiting on are cancelled. Python code stops at
+  its next line; a long call into a library finishes in the background, and its result is
+  thrown away (`graph.stop()` / `graph.stop("id")` from another thread in Python). In a
+  notebook, use the kernel's stop button instead: the kernel can't hear the canvas mid-run.
+* **Errors:** a failed card shows the traceback lines from its own file. **Show full
+  traceback** adds the lines inside the libraries it called, and **⧉ Copy** copies it.
 * **Skip steps:** ⏭ on a card, or select cards (click, Shift-click for more) and press
   **S**, to leave them out of runs (see [Skipping steps](#skipping-steps)).
 * **Read and edit the code:** click a node card (or its `</>` button), or click a file in
@@ -236,8 +249,8 @@ objects you can use straight away. That means:
   example, one that changes global state), or `PARALLEL = True` to let a pyplot file run
   on a thread anyway.
 * Each step's `print` output is still captured separately.
-* Interrupting the kernel stops the run. Steps already running on a thread can't be
-  stopped mid-way, so they finish in the background and their results are thrown away.
+* Interrupting the kernel, or **■ Stop**, stops the run. A step busy inside a library call
+  finishes that call in the background, and its result is thrown away.
 
 ### Skipping steps
 

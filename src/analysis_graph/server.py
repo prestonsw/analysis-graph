@@ -116,6 +116,10 @@ class CanvasSocket(tornado.websocket.WebSocketHandler):
             msg = json.loads(message)
         except ValueError:
             return
+        if msg.get("type") == "custom" and (msg.get("content") or {}).get("type") == "stop":
+            # Stop can't wait behind the run it is stopping: handle it now, on this thread.
+            self.app.safe_handle(msg)
+            return
         # One message at a time, in order, like a kernel: a run blocks later edits until it ends.
         self.app.executor.submit(self.app.safe_handle, msg)
 
