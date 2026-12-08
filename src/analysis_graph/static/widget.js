@@ -1497,7 +1497,14 @@ function render({ model, el }) {
       if (tree) items.push(["Show in Jupyter file browser", () => window.open(tree, "_blank", "noopener")]);
     }
     if (tf?.csv) {
-      // Tables are saved as Parquet plus a CSV copy: this finds the CSV.
+      // Tables are saved as Parquet plus a CSV copy: these find the CSV.
+      if (host() === "vscode") {
+        items.push(["Open CSV in editor", () => hostPost({ type: "ag-open", path: absolutePath(tf.csv) })]);
+        items.push(["Reveal CSV in Explorer view", () => hostPost({ type: "ag-reveal", path: absolutePath(tf.csv) })]);
+      } else if (host() === "jupyterlab") {
+        const sp = serverPath(tf.csv);
+        if (sp) items.push(["Show CSV in file browser", () => hostPost({ type: "ag-reveal", path: sp.path })]);
+      }
       items.push([`Reveal CSV in ${model.get("file_manager") || "file manager"}`, () => model.send({ type: "reveal", id: target.id, port: target.port, csv: true })]);
     }
     if (tf) {

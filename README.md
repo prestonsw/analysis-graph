@@ -147,7 +147,8 @@ The sidebar lists the `.py` files in the folder that holds the graph file.
   puts every row on the clipboard as tab-separated text and as an HTML table, so pasting
   into Google Sheets or Excel fills one cell per value, with commas and quotes intact.
   Each table is saved as Parquet plus a CSV copy; right-click it ▸ **Reveal CSV in Finder**
-  (File Explorer on Windows) to find the CSV.
+  (File Explorer on Windows) to find the CSV. In VS Code the menu also has **Open CSV in
+  editor** and **Reveal CSV in Explorer view**.
 * **Find a file:** right-click a card, a sidebar file, or a saved output for
   **Show in Jupyter file browser** (opens a browser tab with the file selected),
   **Show in Finder / File Explorer** (when the kernel runs on your computer, as it does in
