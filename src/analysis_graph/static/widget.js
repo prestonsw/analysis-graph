@@ -134,6 +134,19 @@ function render({ model, el }) {
   // ------------------------------------------------------------ skeleton
   const runAllBtn = h("button", { class: "ag-btn ag-primary", title: "Run every node (unchanged nodes are skipped)", onclick: () => model.send({ type: "run" }) }, "▶ Run all");
   const stopBtn = h("button", { class: "ag-btn ag-stop", title: "Stop the run. Snowflake queries in flight are cancelled.", onclick: () => model.send({ type: "stop" }) }, "■ Stop");
+  // Clear every card's results, after a second click to confirm (Ctrl/⌘+Z brings them back).
+  const clearBtn = h("button", { class: "ag-btn", title: "Clear every card's results (Ctrl/⌘+Z brings them back)", onclick: () => askClearAll() }, "⌫ Clear all");
+  const clearYes = h("button", { class: "ag-btn ag-danger", onclick: () => { hideClearAsk(); model.send({ type: "clear_results" }); viewport.focus({ preventScroll: true }); } }, "Clear all results");
+  const clearNo = h("button", { class: "ag-btn", onclick: () => hideClearAsk() }, "Cancel");
+  const clearAsk = h("span", { class: "ag-confirm" }, "Clear every card's results?", clearYes, clearNo);
+  let clearAskTimer = null;
+  function askClearAll() {
+    clearBtn.style.display = "none"; clearAsk.style.display = "";
+    clearYes.focus({ preventScroll: true });
+    clearTimeout(clearAskTimer); clearAskTimer = setTimeout(hideClearAsk, 8000);
+  }
+  function hideClearAsk() { clearTimeout(clearAskTimer); clearAsk.style.display = "none"; renderClearButton(); }
+  clearAsk.style.display = "none";
   const forceBtn = h("button", { class: "ag-btn", title: "Re-run every node, ignoring cached results", onclick: () => model.send({ type: "run", force: true }) }, "⟳ Re-run all");
   const refreshBtn = h("button", { class: "ag-btn", title: "Re-read files from disk", onclick: () => { model.send({ type: "refresh" }); if (viewing) requestSource(viewing); } }, "↻ Reload files");
   const fitBtn = h("button", { class: "ag-btn", title: "Fit graph to view", onclick: () => fit() }, "⤢ Fit");
@@ -153,7 +166,7 @@ function render({ model, el }) {
   const workersSel = h("select", { class: "ag-select", title: "How many steps can run at the same time. Steps that don't depend on each other run side by side." });
   workersSel.addEventListener("change", () => { model.set("max_workers", Number(workersSel.value)); model.save_changes(); });
   const workersBox = h("label", { class: "ag-workers" }, "Parallel ", workersSel);
-  const toolbar = h("div", { class: "ag-toolbar" }, runAllBtn, stopBtn, forceBtn, refreshBtn, workersBox, unskipBtn, h("span", { class: "ag-sep" }), zoomOut, zoomIn, fitBtn, tidyBtn, outputsBtn, h("span", { class: "ag-sep" }), pathLabel, saveState, saveBtn, notice);
+  const toolbar = h("div", { class: "ag-toolbar" }, runAllBtn, stopBtn, forceBtn, refreshBtn, clearBtn, clearAsk, workersBox, unskipBtn, h("span", { class: "ag-sep" }), zoomOut, zoomIn, fitBtn, tidyBtn, outputsBtn, h("span", { class: "ag-sep" }), pathLabel, saveState, saveBtn, notice);
 
   const fileFilter = h("input", { class: "ag-filter", placeholder: "Filter files…", oninput: () => renderFiles() });
   const fileList = h("div", { class: "ag-files" });
@@ -559,6 +572,14 @@ function render({ model, el }) {
     for (const span of world.querySelectorAll(".ag-elapsed[data-id]")) span.textContent = ` · running ${elapsed(span.dataset.id)}`;
   }, 200);
 
+  function renderClearButton() {
+    if (clearAsk.style.display !== "none") return;
+    const any = Object.values(status).some((st) => st && (st.has_result || st.error || st.state === "done" || st.state === "error"));
+    const busy = Object.values(status).some((st) => st?.state === "running" || st?.queued);
+    clearBtn.style.display = any ? "" : "none";
+    clearBtn.disabled = busy;
+  }
+
   function renderStopButton() {
     const busy = Object.values(status).some((st) => st?.state === "running" || st?.queued);
     stopBtn.style.display = busy ? "" : "none";
@@ -611,6 +632,7 @@ function render({ model, el }) {
     for (const [id, entry] of nodeEls) if (!seen.has(id)) { ro.unobserve(entry.el); entry.el.remove(); nodeEls.delete(id); selected.delete(id); }
     markSelection();
     renderStopButton();
+    renderClearButton();
     renderSkipButton();
     renderOutputsButton();
     empty.style.display = nodes.length ? "none" : "flex";
@@ -1448,6 +1470,11 @@ function render({ model, el }) {
       else {
         items.push(["Run with what it depends on", () => runCard(target.id, false)]);
         items.push(["Run only this card", () => runCard(target.id, true)]);
+        const st = status[target.id];
+        if (st && (st.has_result || st.error || st.state === "done" || st.state === "error")) {
+          const ids = selected.has(target.id) && selected.size > 1 ? [...selected] : [target.id];
+          items.push([ids.length > 1 ? `Clear results of ${ids.length} cards` : "Clear results", () => model.send({ type: "clear_results", ids })]);
+        }
       }
     }
     if (isImage) items.push(["Copy image", () => copyImage(target)]);

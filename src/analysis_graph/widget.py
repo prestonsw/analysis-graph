@@ -8,6 +8,7 @@ import copy
 import subprocess
 import threading
 import traceback
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -57,6 +58,10 @@ class GraphWidget(anywidget.AnyWidget):
         self._undo: list[tuple[str, dict]] = []
         self._redo: list[tuple[str, dict]] = []
         self._preview_cache: dict[str, tuple] = {}  # node id -> (result key, previews)
+        self._clear_tokens: set[str] = set()  # cleared results undo can still bring back
+        # cleared results left in the trash by a canvas that didn't close cleanly
+        with contextlib.suppress(Exception):
+            self.graph.empty_trash(older_than=24 * 3600)
         try:
             self.jupyter_roots = links.jupyter_roots(self.graph.workspace, links.jupyter_servers())
         except Exception:
@@ -144,6 +149,8 @@ class GraphWidget(anywidget.AnyWidget):
 
     def close(self) -> None:
         self._stop_watch.set()
+        with contextlib.suppress(Exception):  # cleared results can't be undone any more
+            self.graph.empty_trash(self._clear_tokens)
         super().close()
 
     # ----------------------------------------------------------- python API
@@ -358,6 +365,9 @@ class GraphWidget(anywidget.AnyWidget):
             self._notify(empty)
             return
         label, snapshot = source.pop()
+        if isinstance(snapshot, _Cleared):
+            self._step_cleared(label, snapshot, dest, verb)
+            return
         dest.append((label, self._snapshot()))
         # node files in a snapshot are relative to the workspace, so apply it as if from there
         self.graph._apply(snapshot, self.graph.workspace / "_")
@@ -365,6 +375,36 @@ class GraphWidget(anywidget.AnyWidget):
         self._push_structure()
         self._autosave()
         self._notify(f"{verb} {label}")
+
+    def _step_cleared(self, label: str, entry: "_Cleared", dest: list, verb: str) -> None:
+        if entry.token:  # undo: put the results back
+            self._clear_tokens.discard(entry.token)
+            self.graph.restore_results(entry.token)
+            dest.append((label, _Cleared(None, entry.ids)))
+        else:  # redo: clear them again
+            token = self.graph.clear_results(*entry.ids)
+            if token:
+                self._clear_tokens.add(token)
+            dest.append((label, _Cleared(token, entry.ids)))
+        self._push_status()
+        self._notify(f"{verb} {label}")
+
+    def _msg_clear_results(self, msg):
+        """Clear one card's results (``id``), several (``ids``), or every card's."""
+        ids = msg.get("ids") or ([msg["id"]] if msg.get("id") else [])
+        token = self.graph.clear_results(*ids)
+        if token is None:
+            self._notify("No results to clear")
+            return
+        self._clear_tokens.add(token)
+        n = len(self.graph._cleared[token])
+        label = f"clearing {ids[0]}" if len(ids) == 1 else "clearing results" if ids else "clearing all results"
+        self._undo.append((label, _Cleared(token, ids)))
+        del self._undo[:-self._HISTORY]
+        self._redo.clear()
+        self._push_status()
+        what = ids[0] if len(ids) == 1 else f"{n} card{'s' if n != 1 else ''}"
+        self._notify(f"Cleared the results of {what}. Ctrl/⌘+Z brings them back.")
 
     def _msg_move(self, msg):
         for item in msg.get("moves", [msg]):
@@ -732,3 +772,11 @@ def _parse_param(text: str) -> Any:
         return ast.literal_eval(text)
     except (ValueError, SyntaxError):
         return text
+
+
+@dataclass
+class _Cleared:
+    """An undo entry for cleared results: ``token`` puts them back; None means they are back,
+    and redo clears ``ids`` again."""
+    token: str | None
+    ids: list

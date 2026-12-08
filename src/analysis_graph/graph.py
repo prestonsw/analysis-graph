@@ -9,6 +9,7 @@ import io
 import json
 import os
 import re
+import shutil
 import sys
 import threading
 import time
@@ -138,6 +139,7 @@ class Graph:
         self._stop_run = threading.Event()  # stop() was called for the whole run
         self._stop_steps: set[str] = set()  # steps stop() was called for
         self._stopped_run = False  # the last run was stopped
+        self._cleared: dict[str, dict[str, dict]] = {}  # token -> node id -> what clear_results took
         self._snowflake_settings: dict[str, Any] = {}
         self._snowflake: _sf.Snowflake | None = None
         if snowflake is not None:
@@ -842,6 +844,117 @@ class Graph:
                 _results.remove_node(folder)
             self._meta_stats.pop(node_id, None)
 
+    # ------------------------------------------------------- clearing results
+    #: the folder in ``results_dir`` that holds cleared results until they are restored
+    TRASH = ".trash"
+
+    def clear_results(self, *node_ids: str) -> str | None:
+        """Forget the results of ``node_ids`` (every step if none are given): their outputs,
+        printed output and errors, in memory and on disk. The steps below them are marked
+        stale. Returns a token for :meth:`restore_results`, or None if there was nothing to
+        clear. The saved files go to ``<results>/.trash/`` until restored or
+        :meth:`empty_trash` is called.
+        """
+        ids = list(node_ids) or list(self.nodes)
+        for nid in ids:
+            if nid not in self.nodes:
+                raise GraphError(f"Unknown node {nid!r}")
+        token = f"{time.strftime('%Y%m%d-%H%M%S')}-{os.urandom(3).hex()}"
+        taken: dict[str, dict] = {}
+        for nid in ids:
+            node = self.nodes[nid]
+            if node.state in ("idle", "running") and not node.outputs and not node.error:
+                continue
+            taken[nid] = {"state": node.state, "outputs": node.outputs, "stdout": node.stdout,
+                          "duration": node.duration, "cache_key": node.cache_key,
+                          "error": node.error, "trace": node.trace, "trashed": False}
+            folder = self.results_folder(nid)
+            if self.save_results and folder is not None and folder.is_dir():
+                dest = self.results_dir / self.TRASH / token / nid
+                try:
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    folder.replace(dest)
+                    taken[nid]["trashed"] = True
+                except OSError:
+                    with contextlib.suppress(OSError):
+                        _results.remove_node(folder)
+                self._meta_stats.pop(nid, None)
+            node.outputs, node.cache_key, node.stdout = {}, None, ""
+            node.duration, node.error, node.trace = None, None, None
+            node.state = "idle"
+        if not taken:
+            return None
+        for nid in taken:
+            for d in self.descendants(nid):
+                if self.nodes[d].state == "done":
+                    self.nodes[d].state = "stale"
+        self._cleared[token] = taken
+        self._emit(None)
+        return token
+
+    def restore_results(self, token: str) -> list[str]:
+        """Put back what :meth:`clear_results` took. A step that has a new result since keeps
+        the new one. Returns the ids restored."""
+        taken = self._cleared.pop(token, None) or {}
+        restored = []
+        for nid, old in taken.items():
+            node = self.nodes.get(nid)
+            if node is None or node.state != "idle" or node.outputs or node.error:
+                continue
+            node.outputs, node.stdout, node.duration = old["outputs"], old["stdout"], old["duration"]
+            node.cache_key, node.error, node.trace = old["cache_key"], old["error"], old["trace"]
+            node.state = old["state"] if old["state"] != "running" else "stale"
+            folder = self.results_folder(nid)
+            src = self.results_dir / self.TRASH / token / nid if self.results_dir else None
+            if old["trashed"] and src is not None and src.is_dir() and folder is not None:
+                with contextlib.suppress(OSError):
+                    if folder.exists():
+                        _results.remove_node(folder)
+                    src.replace(folder)
+                    self._meta_stats[nid] = _stat(folder / _results.META)
+            restored.append(nid)
+        if self.results_dir is not None:
+            with contextlib.suppress(OSError):
+                shutil.rmtree(self.results_dir / self.TRASH / token)
+        self._settle()
+        self._emit(None)
+        return restored
+
+    def empty_trash(self, tokens: Iterable[str] | None = None, older_than: float | None = None) -> None:
+        """Delete cleared results for good: those of ``tokens``, or all of them, or only those
+        cleared more than ``older_than`` seconds ago."""
+        trash = self.results_dir / self.TRASH if self.results_dir else None
+        if tokens is not None:
+            tokens = list(tokens)
+            for t in tokens:
+                self._cleared.pop(t, None)
+        if trash is None or not trash.is_dir():
+            return
+        names = tokens if tokens is not None else [p.name for p in trash.iterdir()]
+        for name in names:
+            path = trash / name
+            if older_than is not None:
+                st = _stat(path)
+                if st is None or time.time() - st[0] / 1e9 < older_than:
+                    continue
+            with contextlib.suppress(OSError):
+                shutil.rmtree(path)
+        with contextlib.suppress(OSError):
+            trash.rmdir()  # only if empty
+
+    def _settle(self) -> None:
+        """Mark stale steps done again when their inputs are back to what made their result."""
+        try:
+            order = self.topological_order()
+        except GraphError:
+            return
+        for nid in order:
+            node = self.nodes[nid]
+            if node.state == "stale" and node.cache_key and self.has_result(nid):
+                _, key, problem = self._prepare(nid)
+                if problem is None and key == node.cache_key:
+                    node.state = "done"
+
     def load_results(self) -> list[str]:
         """Reload saved outputs from ``results_dir``.
 
@@ -1032,12 +1145,7 @@ class Graph:
                     if self.nodes[d].state == "done":
                         self.nodes[d].state = "stale"
         # a child restored before its parent's new key arrived: settle it again
-        for nid in self.topological_order():
-            node = self.nodes[nid]
-            if node.state == "stale" and node.cache_key and self.has_result(nid):
-                _, key, problem = self._prepare(nid)
-                if problem is None and key == node.cache_key:
-                    node.state = "done"
+        self._settle()
         return True
 
     def _sync_progress(self) -> bool:

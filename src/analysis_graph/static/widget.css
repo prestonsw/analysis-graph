@@ -520,3 +520,7 @@ body.vscode-dark .ag-code.ag-editing { --ag-code-bg: #10171e; }
 .ag-root .ag-btn.ag-stop:hover { filter: brightness(1.08); }
 .ag-mini.ag-stop-btn { color: var(--ag-err); }
 .ag-mini.ag-stop-btn:hover { background: rgba(192, 57, 43, 0.12); color: var(--ag-err); }
+
+/* ------------------------------------------------------------ clearing results */
+.ag-confirm { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--ag-err); font-weight: 600; }
+.ag-root .ag-btn.ag-danger { background: var(--ag-err); border-color: var(--ag-err); color: #fff; }
