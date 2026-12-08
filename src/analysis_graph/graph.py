@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import contextlib
 import hashlib
 import io
@@ -28,6 +29,11 @@ DEFAULT_MAX_WORKERS = 8
 
 class GraphError(Exception):
     pass
+
+
+#: suffixes of script/config files a step can point at through an input (see Graph.linked_files)
+LINKED_SUFFIXES = {".sql", ".hql", ".prql", ".yaml", ".yml", ".json", ".toml", ".txt", ".md",
+                   ".sh", ".r", ".jinja", ".j2", ".graphql", ".gql", ".ini", ".cfg"}
 
 
 @dataclass
@@ -198,6 +204,64 @@ class Graph:
             if len(found) > 500:
                 break
         return found
+
+    def linked_files(self, node_id: str) -> list[tuple[str, str]]:
+        """Script files a step points at through an input value, as ``[(input, file)]``.
+
+        A common pattern is one generic runner ``.py`` that runs whatever ``.sql`` (or other
+        script) its ``sql_path``-style input names. The canvas shows those files on the card
+        and opens them for editing, and their contents count towards the step's cache key,
+        so editing the SQL marks the step to re-run. Any unwired input whose value (set, or
+        the default) is a string naming an existing file with a script-like suffix counts.
+        """
+        node = self.nodes[node_id]
+        wired = {e.target_port for e in self.edges if e.target == node_id}
+        found = []
+        for port in node.spec.inputs:
+            if port.name in wired:
+                continue
+            if port.name in node.params:
+                value = node.params[port.name]
+            elif port.has_default and port.default_repr:
+                try:
+                    value = ast.literal_eval(port.default_repr)
+                except (ValueError, SyntaxError):
+                    continue
+            else:
+                continue
+            if not isinstance(value, str) or "\n" in value or len(value) > 500 \
+                    or Path(value).suffix.lower() not in LINKED_SUFFIXES:
+                continue
+            path = self._find_linked(node, value)
+            if path is not None:
+                found.append((port.name, self.relpath(path)))
+        # paths written into the step's own code, e.g. run_sql("queries/daily.sql")
+        seen = {f for _n, f in found}
+        for value in _path_literals(self, node):
+            path = self._find_linked(node, value)
+            if path is not None and self.relpath(path) not in seen:
+                seen.add(self.relpath(path))
+                found.append(("", self.relpath(path)))
+        return found
+
+    def _find_linked(self, node: Node, value: str) -> Path | None:
+        p = Path(value).expanduser()
+        places = [p] if p.is_absolute() else [self.workspace / p, self.resolve(node.file).parent / p]
+        if self.path is not None and not p.is_absolute():
+            places.append(self.path.parent / p)
+        for place in places:
+            try:
+                if place.is_file():
+                    return place.resolve()
+            except OSError:
+                continue
+        return None
+
+    def _node_stat(self, node_id: str) -> tuple:
+        """Changes when the step's file or a file it links to changes on disk."""
+        node = self.nodes[node_id]
+        linked = tuple(_stat(self.resolve(f)) for _i, f in self.linked_files(node_id))
+        return (_stat(self.resolve(node.file)), linked)
 
     def source(self, node_id: str) -> str:
         return self.resolve(self.nodes[node_id].file).read_text(encoding="utf-8")
@@ -589,6 +653,14 @@ class Graph:
         except OSError as exc:
             return {}, None, ("error", str(exc))
         material = [source, _jsonable(node.params), sorted(upstream_keys)]
+        linked = []
+        for name, file in self.linked_files(nid):
+            try:
+                linked.append([name, file, self.resolve(file).read_text(encoding="utf-8", errors="replace")])
+            except OSError:
+                pass
+        if linked:  # only when there are any, so other steps keep the keys they had
+            material.append(linked)
         if node.spec.uses_snowflake and self._snowflake_settings:
             material.append(self._snowflake_settings)  # another account means other data
         key_material = json.dumps(material, default=repr)
@@ -799,7 +871,7 @@ class Graph:
         self.edges = [e for e in edges if e.source in nodes and e.target in nodes]
         for nid in [n for n in nodes if n not in old_nodes or old_nodes[n] is not nodes[n]]:
             self.refresh(nid)
-            self._file_stats[nid] = _stat(self.resolve(nodes[nid].file))
+            self._file_stats[nid] = self._node_stat(nid)
         for nid in dirty & set(nodes):
             self._mark_stale(nid)
         for nid in [n for n in self._meta_stats if n not in nodes]:
@@ -816,7 +888,7 @@ class Graph:
     def _sync_node_files(self) -> bool:
         changed = False
         for nid, node in self.nodes.items():
-            st = _stat(self.resolve(node.file))
+            st = self._node_stat(nid)
             if self._file_stats.get(nid) == st:
                 continue
             first = nid not in self._file_stats
@@ -977,7 +1049,7 @@ class Graph:
             g.edges.append(Edge(e["source"], e["source_port"], e["target"], e["target_port"]))
         g._saved_text = text
         g.refresh()
-        g._file_stats = {nid: _stat(g.resolve(n.file)) for nid, n in g.nodes.items()}
+        g._file_stats = {nid: g._node_stat(nid) for nid in g.nodes}
         if save_results:
             g.load_results()
         return g
@@ -1071,6 +1143,27 @@ def edit_lock(graph_path: Path | None, timeout: float = 10.0, stale: float = 30.
         if held:
             with contextlib.suppress(OSError):
                 lock.unlink()
+
+
+_literal_cache: dict[tuple, list[str]] = {}
+
+
+def _path_literals(graph: "Graph", node: Node) -> list[str]:
+    """String constants in a step's source that look like script paths (cached per file version)."""
+    path = graph.resolve(node.file)
+    key = (str(path), _stat(path))
+    if key not in _literal_cache:
+        found: list[str] = []
+        try:
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+        except (OSError, SyntaxError, ValueError):
+            tree = None
+        for n in ast.walk(tree) if tree is not None else ():
+            if isinstance(n, ast.Constant) and isinstance(n.value, str) and "\n" not in n.value \
+                    and len(n.value) < 300 and Path(n.value).suffix.lower() in LINKED_SUFFIXES:
+                found.append(n.value)
+        _literal_cache[key] = found
+    return _literal_cache[key]
 
 
 def _stat(path: Path) -> tuple | None:

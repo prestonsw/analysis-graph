@@ -133,6 +133,23 @@ The sidebar lists the `.py` files in the folder that holds the graph file.
 * **Card size:** drag a card's bottom corner to resize it; its outputs fill the space and
   scroll. Double-click the corner to fit the content again. Cards never overlap: when one
   grows (its outputs appear or open) or is dropped on another, the cards in the way move aside.
+* **Select:** click a card to select it; it glows green. The cards that feed it glow purple and the cards
+  that use its outputs glow orange, wires included; cards it doesn't touch fade to grey. Double-click a card to read its code;
+  double-click its name to rename it.
+* **Input values:** click a value to edit it in a box that shows all of it and grows as you
+  type; drag the box's corner to make it bigger. Enter saves, Shift+Enter adds a line, Esc
+  cancels. Widening the card shows more of each value.
+* **Keep data flowing left to right:** drag a card past the cards that use its outputs and
+  they (and everything after them) move along to stay to its right. **Tidy up** lines all
+  cards up in columns by data flow; **Collapse / Expand outputs** opens or closes every
+  card's outputs at once.
+* **SQL behind a runner:** when a step is a generic runner whose input names a `.sql` file
+  (say `sql_path='sql/rollup.sql'`), or its code mentions one, the card lists that file
+  (several files are fine). Double-click the card or click the file to open it, with tabs
+  for each linked file and the `.py`, and edit and save it there. Editing it, here or in any
+  other editor, marks the step to re-run. Other script-like files (`.yaml`, `.json`,
+  `.toml`, `.sh`, `.j2`, …) work the same way.
+* **Side panel width:** drag the panel's left edge; double-click it to reset.
 * **More room:** click **Python files** to fold the file list away.
 * **Undo:** Ctrl/⌘ + Z undoes the last change on the canvas (adding, removing, moving or
   resizing cards, wires, values, renames, skips); Ctrl/⌘ + Shift + Z redoes it. A change

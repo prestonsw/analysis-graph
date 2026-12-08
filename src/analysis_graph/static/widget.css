@@ -233,6 +233,13 @@ body.vscode-high-contrast .ag-root {
 
 .ag-ports { display: flex; justify-content: space-between; gap: 8px; padding: 8px 0 8px; }
 .ag-inputs, .ag-outputs { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.ag-inputs { flex: 1 1 auto; }
+.ag-outputs { flex: none; max-width: 50%; }
+.ag-in { min-width: 0; }
+.ag-port.ag-in:has(textarea) { align-items: flex-start; }
+.ag-port.ag-in:has(textarea) > .ag-handle { margin-top: 4px; }
+.ag-port.ag-in:has(textarea) > .ag-port-name { line-height: 26px; }
+.ag-port-name { flex: none; }
 .ag-outputs { align-items: flex-end; }
 .ag-port { display: flex; align-items: center; gap: 6px; min-height: 22px; font-size: 13.5px; }
 .ag-port-name { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
@@ -255,7 +262,8 @@ body.vscode-high-contrast .ag-root {
   font-size: 12.5px;
   padding: 0 5px;
   border-radius: 3px;
-  max-width: 130px;
+  min-width: 0;
+  max-width: 100%; /* a wider card shows more of the value */
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -265,7 +273,15 @@ body.vscode-high-contrast .ag-root {
 .ag-chip.ag-set { border-style: solid; border-color: var(--ag-accent); color: var(--ag-accent); }
 .ag-chip.ag-default { color: var(--ag-muted); }
 .ag-chip.ag-required { color: var(--ag-err); border-color: var(--ag-err); }
-.ag-chip-input { width: 130px; font: 12.5px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; padding: 0 4px; }
+.ag-root textarea.ag-chip-input {
+  font: 12.5px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  padding: 2px 6px; min-height: 22px; max-width: none;
+  white-space: pre-wrap; word-break: break-all; overflow: auto;
+  resize: both; /* drag the corner to make the box bigger */
+  border: 1px solid var(--ag-accent); border-radius: 4px; outline: none;
+  background: var(--ag-panel); color: var(--ag-ink);
+  position: relative; z-index: 3; flex: none; user-select: text;
+}
 
 .ag-error {
   margin: 0 8px 8px;
@@ -438,3 +454,40 @@ body.vscode-dark .ag-code.ag-editing { --ag-code-bg: #10171e; }
 .ag-node.ag-sized > * { flex: none; }
 .ag-node.ag-sized > .ag-results { flex: 1 1 auto; min-height: 0; overflow: auto; }
 .ag-node.ag-sized .ag-preview-text, .ag-node.ag-sized .ag-preview-html { max-height: none; }
+/* ------------------------------------------------------------ lineage of the selection */
+.ag-root { --ag-up: #8e5bd8; --ag-down: #f08a24; }
+.ag-node.ag-upstream { border-color: var(--ag-up); box-shadow: 0 0 0 3px rgba(142, 91, 216, 0.28), 0 0 18px rgba(142, 91, 216, 0.45); }
+.ag-node.ag-downstream { border-color: var(--ag-down); box-shadow: 0 0 0 3px rgba(240, 138, 36, 0.28), 0 0 18px rgba(240, 138, 36, 0.45); }
+.ag-edge.ag-edge-up { stroke: var(--ag-up); stroke-width: 2.5; }
+.ag-edge.ag-edge-down { stroke: var(--ag-down); stroke-width: 2.5; }
+/* Not upstream or downstream of the selection: washed out in grey (no stripes, unlike skipped cards). */
+.ag-node.ag-unrelated { opacity: 0.32; filter: grayscale(1); transition: opacity 0.12s, filter 0.12s; }
+.ag-node.ag-unrelated:hover { opacity: 0.7; }
+.ag-edge.ag-edge-unrelated { opacity: 0.2; }
+/* the selected card itself glows green */
+.ag-root { --ag-sel: #22a65a; }
+.ag-node.ag-selected { border-color: var(--ag-sel); box-shadow: 0 0 0 3px rgba(34, 166, 90, 0.3), 0 0 20px rgba(34, 166, 90, 0.5); }
+/* ------------------------------------------------------------ linked scripts (.sql etc.) */
+.ag-linked { display: flex; flex-wrap: wrap; gap: 4px; padding: 6px 10px 0; }
+.ag-root .ag-linked-file {
+  display: inline-flex; align-items: center; gap: 5px; max-width: 100%;
+  padding: 2px 8px; border: 1px solid var(--ag-border); border-radius: 12px;
+  background: var(--ag-accent-soft); color: var(--ag-ink); cursor: pointer;
+  font: 12.5px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+.ag-root .ag-linked-file:hover, .ag-root .ag-linked-file.ag-on { border-color: var(--ag-accent); color: var(--ag-accent); }
+.ag-linked-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ag-linked-icon { font-size: 12px; flex: none; }
+.ag-code-tabs { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+.ag-root .ag-code-tab {
+  display: inline-flex; align-items: center; gap: 5px; padding: 3px 10px;
+  border: 1px solid var(--ag-border); border-radius: 5px; background: var(--ag-panel); color: var(--ag-muted);
+  font: 12.5px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; cursor: pointer;
+}
+.ag-root .ag-code-tab:hover { border-color: var(--ag-accent); color: var(--ag-ink); }
+.ag-root .ag-code-tab.ag-on { border-color: var(--ag-accent); background: var(--ag-accent-soft); color: var(--ag-accent); font-weight: 600; }
+/* the code panel's resizable edge */
+.ag-code-grip { position: absolute; left: -4px; top: 0; bottom: 0; width: 9px; cursor: ew-resize; z-index: 2; touch-action: none; }
+.ag-code-grip:hover, .ag-code.ag-resizing-panel .ag-code-grip { background: linear-gradient(to right, transparent 3px, var(--ag-accent) 3px, var(--ag-accent) 6px, transparent 6px); }
+.ag-code.ag-resizing-panel { transition: none; user-select: none; }
+.ag-code { max-width: calc(100% - 120px); }

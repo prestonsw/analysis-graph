@@ -226,3 +226,57 @@ def test_clipboard_tool_is_called(tmp_path, monkeypatch):
         time.sleep(0.05)
     assert out.read_bytes() == b"PNGDATA"
     assert "-t image/png" in (tmp_path / "args").read_text()
+
+
+def test_linked_sql_files(tmp_path, monkeypatch):
+    (tmp_path / "sql").mkdir()
+    (tmp_path / "sql" / "main.sql").write_text("SELECT 1;\n")
+    (tmp_path / "sql" / "setup.sql").write_text("CREATE TEMP TABLE t AS SELECT 1;\n")
+    (tmp_path / "sql" / "extra.sql").write_text("SELECT 2;\n")
+    (tmp_path / "runner.py").write_text(
+        "from pathlib import Path\n"
+        "EXTRA = 'sql/extra.sql'\n"
+        "def run(sql_path='sql/main.sql', setup='sql/setup.sql', missing='sql/nope.sql', n=1):\n"
+        "    return {'text': Path(sql_path).read_text()}\n")
+    w = canvas(tmp_path / "x.graph.json")
+    send(w, type="add_file", file="runner.py", x=0, y=0)
+    linked = w.nodes[0]["linked"]
+    # inputs first (only files that exist), then paths written in the code
+    assert linked == [{"input": "sql_path", "file": "sql/main.sql"},
+                      {"input": "setup", "file": "sql/setup.sql"},
+                      {"input": "", "file": "sql/extra.sql"}]
+
+    sent = []
+    w.send = sent.append
+    send(w, type="source", file="sql/main.sql", owner="runner")
+    assert sent[-1]["code"] == "SELECT 1;\n" and sent[-1]["file"] == "sql/main.sql"
+    send(w, type="source", file="sql/unrelated.sql")  # not linked: refused
+    assert w.notice["level"] == "error"
+
+    monkeypatch.chdir(tmp_path)
+    send(w, type="run")
+    assert w.status["runner"]["state"] == "done"
+    send(w, type="save_source", file="sql/main.sql", code="SELECT 42;\n", base="SELECT 1;\n")
+    assert (tmp_path / "sql" / "main.sql").read_text() == "SELECT 42;\n"
+    assert w.graph["runner"].state == "stale"  # editing the SQL means the step must re-run
+
+    # pointing the input elsewhere changes what is linked
+    (tmp_path / "sql" / "other.sql").write_text("SELECT 3;\n")
+    send(w, type="set_param", id="runner", name="sql_path", value="'sql/other.sql'")
+    assert w.nodes[0]["linked"][0] == {"input": "sql_path", "file": "sql/other.sql"}
+
+
+def test_linked_file_change_on_disk_marks_stale(tmp_path, monkeypatch):
+    import time
+    from analysis_graph import Graph
+    (tmp_path / "q.sql").write_text("SELECT 1;\n")
+    (tmp_path / "runner.py").write_text("def run(sql_path='q.sql'):\n    return {'n': 1}\n")
+    g = Graph(tmp_path)
+    g.add("runner.py")
+    g.run()
+    assert g["runner"].state == "done"
+    g.sync_from_disk()
+    time.sleep(0.01)
+    (tmp_path / "q.sql").write_text("SELECT 2;  -- edited in another editor\n")
+    g.sync_from_disk()
+    assert g["runner"].state == "stale"
