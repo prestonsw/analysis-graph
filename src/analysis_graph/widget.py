@@ -221,7 +221,7 @@ class GraphWidget(anywidget.AnyWidget):
         }
 
     def _output_files(self, node_id: str) -> dict:
-        """Where each output of a finished node was saved: ``{port: {file, image, version}}``."""
+        """Where each output of a finished node was saved: ``{port: {file, image, version, csv?}}``."""
         n = self.graph.nodes[node_id]
         out = {}
         for port in (n.outputs if n.state == "done" else {}):
@@ -229,6 +229,9 @@ class GraphWidget(anywidget.AnyWidget):
             if path is not None:
                 out[port] = {"file": links.display_path(path, self.graph.workspace),
                              "image": path.suffix.lower() == ".png", "version": n.cache_key}
+                csv = self.graph.saved_csv(node_id, port)
+                if csv is not None:
+                    out[port]["csv"] = links.display_path(csv, self.graph.workspace)
         return out
 
     def _previews(self, node_id: str) -> dict:
@@ -542,6 +545,11 @@ class GraphWidget(anywidget.AnyWidget):
 
     def _target_path(self, msg) -> Path:
         node_id, port, file = msg.get("id"), msg.get("port"), msg.get("file")
+        if node_id and port and msg.get("csv"):
+            path = self.graph.saved_csv(node_id, port)
+            if path is None:
+                raise GraphError(f"{node_id}.{port} has no saved CSV copy")
+            return path
         if node_id and port:
             path = self.graph.saved_file(node_id, port)
             if path is None:

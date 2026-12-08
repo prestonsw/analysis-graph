@@ -1448,7 +1448,7 @@ function render({ model, el }) {
   function targetFile(target) {
     if (target.port) {
       const f = status[target.id]?.files?.[target.port];
-      return f ? { file: f.file, image: f.image, version: f.version } : null;
+      return f ? { file: f.file, image: f.image, version: f.version, csv: f.csv } : null;
     }
     if (target.id) {
       const n = model.get("nodes").find((m) => m.id === target.id);
@@ -1495,6 +1495,10 @@ function render({ model, el }) {
     } else {
       const tree = jupyterTreeUrl(tf.file);
       if (tree) items.push(["Show in Jupyter file browser", () => window.open(tree, "_blank", "noopener")]);
+    }
+    if (tf?.csv) {
+      // Tables are saved as Parquet plus a CSV copy: this finds the CSV.
+      items.push([`Reveal CSV in ${model.get("file_manager") || "file manager"}`, () => model.send({ type: "reveal", id: target.id, port: target.port, csv: true })]);
     }
     if (tf) {
       items.push([`Show in ${model.get("file_manager") || "file manager"}`, () => model.send({ type: "reveal", id: target.id, port: target.port, file: target.file })]);

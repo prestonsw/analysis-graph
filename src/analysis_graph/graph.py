@@ -815,6 +815,18 @@ class Graph:
         name = entry.get("view") or entry.get("file")
         return folder / name if name and (folder / name).is_file() else None
 
+    def saved_csv(self, node_id: str, port: str) -> Path | None:
+        """The CSV copy of a saved table output, if one was written (big tables get none)."""
+        node = self.nodes[node_id]
+        folder = self.results_folder(node_id)
+        if node.state != "done" or folder is None:
+            return None
+        meta = _results.read_meta(folder)
+        if not meta or meta.get("cache_key") != node.cache_key:
+            return None
+        name = meta.get("outputs", {}).get(port, {}).get("csv")
+        return folder / name if name and (folder / name).is_file() else None
+
     def _store_results(self, node: Node) -> None:
         folder = self.results_folder(node.id)
         if not self.save_results or folder is None:

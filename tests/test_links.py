@@ -88,3 +88,23 @@ def test_display_path_and_roots(tmp_path):
     roots = links.jupyter_roots(tmp_path, [{"root": tmp_path, "base_url": "/", "port": 1},
                                            {"root": tmp_path / "sub", "base_url": "/", "port": 2}])
     assert roots == [{"base_url": "/", "port": 1, "prefix": ""}]
+
+
+def test_table_outputs_list_their_csv_and_can_reveal_it(tmp_path, monkeypatch):
+    pytest.importorskip("pandas")
+    pytest.importorskip("pyarrow")
+    (tmp_path / "tab.py").write_text(
+        "def run():\n    import pandas as pd\n    return {'table': pd.DataFrame({'a': [1, 2]}), 'n': 2}\n")
+    revealed = []
+    monkeypatch.setattr(links, "reveal_in_file_manager", revealed.append)
+    w = canvas(tmp_path / "x.graph.json")
+    send(w, type="add_file", file="tab.py", x=0, y=0)
+    send(w, type="run")
+    files = w.status["tab"]["files"]
+    assert files["table"]["file"] == "x.results/tab/table.parquet"
+    assert files["table"]["csv"] == "x.results/tab/table.csv"
+    assert "csv" not in files["n"]
+    send(w, type="reveal", id="tab", port="table", csv=True)
+    assert revealed == [(tmp_path / "x.results" / "tab" / "table.csv")]
+    send(w, type="reveal", id="tab", port="table")
+    assert revealed[-1].name == "table.parquet"
