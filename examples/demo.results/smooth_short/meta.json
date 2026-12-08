@@ -3,8 +3,8 @@
   "node": "smooth_short",
   "file": "nodes/smooth.py",
   "cache_key": "cec7495d62d21052",
-  "finished_at": "2026-12-08T02:13:02+0000",
-  "duration": 0.0010590780000256927,
+  "finished_at": "2026-12-08T02:16:11+0000",
+  "duration": 0.0010403979999864532,
   "outputs": {
     "smoothed": {
       "saved": true,

@@ -18,11 +18,12 @@ The diagram only uses label syntax every Mermaid renderer handles (plain text, `
 
 from __future__ import annotations
 
+import json
 import os
 import re
 from urllib.parse import quote
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from .graph import Graph
@@ -130,29 +131,50 @@ def block(graph: "Graph", readme_dir: Path) -> str:
     return "\n".join(out) + "\n"
 
 
-def _fmt_summary(entry: dict) -> str:
-    s = entry.get("summary") or {}
-    kind = str(entry.get("type", "")).rsplit(".", 1)[-1]
-    if "rows" in s and "columns" in s:
-        names = s.get("names") or []
-        cols = ", ".join(_code(n) for n in names[:8]) + (", …" if s["columns"] > 8 else "")
-        return f"{s['rows']:,} rows × {s['columns']} columns" + (f" ({cols})" if cols else "")
-    if "rows" in s:
-        return f"{kind}, {s['rows']:,} rows"
-    if "shape" in s:
-        return f"{kind} {' × '.join(str(d) for d in s['shape'])}"
-    if "value" in s:  # numbers and booleans only: no text from the data is copied in
-        v = s["value"]
-        return f"{v:.6g}" if isinstance(v, float) else str(v)
-    if "length" in s:
-        return f"{kind}, {s['length']:,} items" if kind not in ("str", "bytes") \
-            else f"text, {s['length']:,} characters"
-    return kind
+def _table_size(summary: dict) -> str:
+    if "rows" not in summary:
+        return ""
+    text = f"{summary['rows']:,} rows"
+    if "columns" in summary:
+        names = summary.get("names") or []
+        cols = ", ".join(_code(n) for n in names[:8]) + (", …" if summary["columns"] > 8 else "")
+        text += f" × {summary['columns']} columns" + (f" ({cols})" if cols else "")
+    return text
+
+
+def _csv_shape(path: Path) -> str:
+    """Rows × columns of a CSV a step wrote itself, counted without parsing it into memory
+    (skipped for big files)."""
+    try:
+        if path.stat().st_size > 20_000_000:
+            return ""
+        import csv
+        with path.open(newline="", encoding="utf-8", errors="replace") as f:
+            reader = csv.reader(f)
+            header = next(reader, [])
+            rows = sum(1 for _ in reader)
+        return _table_size({"rows": rows, "columns": len(header), "names": header})
+    except (OSError, csv.Error):
+        return ""
+
+
+def _own_files(value: Any, folder: Path, graph: "Graph") -> list[Path]:
+    """CSV/PNG files a step wrote itself and returned the path of (as a string)."""
+    found = []
+    for v in (value if isinstance(value, list) else [value]):
+        if isinstance(v, str) and "\n" not in v and v.lower().endswith((".csv", ".png")):
+            p = Path(v)
+            for place in ([p] if p.is_absolute() else [graph.workspace / p, folder / p]):
+                if place.is_file():
+                    found.append(place.resolve())
+                    break
+    return found
 
 
 def _results_section(graph: "Graph", readme_dir: Path) -> list[str]:
-    """What each step produced, from the saved results on disk (``meta.json`` only, never
-    the data): plots shown inline, everything else linked with its size."""
+    """The plots and tables each step produced, from the saved results on disk: PNG plots
+    shown inline, tables linked as CSV with their size. Only ``meta.json`` is read, never the
+    data. Other kinds of output are left out."""
     from . import results as _results
 
     if graph.results_dir is None or not graph.results_dir.is_dir():
@@ -161,45 +183,50 @@ def _results_section(graph: "Graph", readme_dir: Path) -> list[str]:
     for nid in _order(graph):
         folder = graph.results_folder(nid)
         meta = _results.read_meta(folder) if folder is not None else None
-        if not meta:
+        if not meta or meta.get("error") is not None:
             continue
         node = graph.nodes[nid]
-        title = f"**{_cell(node.label or nid)}**"
+        bits = [f"**{_cell(node.label or nid)}**"]
         when = str(meta.get("finished_at", ""))[:16].replace("T", " ")
-        bits = [title]
         if when:
             bits.append(f"ran {when}")
-        if isinstance(meta.get("duration"), (int, float)):
-            d = meta["duration"]
-            bits.append(f"{d:.1f} s" if d < 60 else f"{d / 60:.1f} min")
         if meta.get("recorded"):
             bits.append("recorded from outside the graph")
-        printed = folder / "stdout.txt"
-        if printed.is_file():
-            bits.append(f"[printed output]({_href(printed, readme_dir)})")
-        if meta.get("error") is not None:
-            lines += ["", " · ".join(bits) + " · **failed** on its last run"]
-            continue
-        lines += ["", " · ".join(bits), ""]
+        shown = []
         for name, entry in (meta.get("outputs") or {}).items():
             if not entry.get("saved"):
-                lines.append(f"- {_code(name)}: kept in memory only (couldn't be saved)")
                 continue
-            view, file = entry.get("view"), entry.get("file")
+            view, csv_file, file = entry.get("view"), entry.get("csv"), entry.get("file")
+            label = f"{_cell(node.label or nid)}: {_cell(name)}"
             if view and view.lower().endswith(".png") and (folder / view).is_file():
-                lines.append(f"![{_cell(node.label or nid)}: {_cell(name)}]({_href(folder / view, readme_dir)})")
-                continue
-            if file and (folder / file).is_file():
-                lines.append(f"- {_code(name)}: [{_cell(file)}]({_href(folder / file, readme_dir)})"
-                             f" · {_fmt_summary(entry)}")
-        if lines and lines[-1] == "":
-            lines.pop()
+                shown.append(f"![{label}]({_href(folder / view, readme_dir)})")
+            elif csv_file and (folder / csv_file).is_file():
+                size = _table_size(entry.get("summary") or {})
+                shown.append(f"- {_code(name)}: [{_cell(csv_file)}]({_href(folder / csv_file, readme_dir)})"
+                             + (f" · {size}" if size else ""))
+            elif entry.get("format") in ("json", "text") and file and (folder / file).is_file() \
+                    and (folder / file).stat().st_size < 100_000:
+                # a path to a CSV or PNG the step saved itself
+                try:
+                    value = (json.loads((folder / file).read_text(encoding="utf-8"))
+                             if entry["format"] == "json" else (folder / file).read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    continue
+                for path in _own_files(value, folder, graph):
+                    if path.suffix.lower() == ".png":
+                        shown.append(f"![{label}]({_href(path, readme_dir)})")
+                    else:
+                        size = _csv_shape(path)
+                        shown.append(f"- {_code(name)}: [{_cell(path.name)}]({_href(path, readme_dir)})"
+                                     + (f" · {size}" if size else ""))
+        if shown:
+            lines += ["", " · ".join(bits), ""] + shown
     if not lines:
         return []
     rel = os.path.relpath(graph.results_dir, readme_dir).replace(os.sep, "/")
     head = ["", "#### Results", "",
-            f"Saved in [{_cell(rel)}/]({_href(graph.results_dir, readme_dir)}/). Plots are shown; "
-            "data files are linked, never copied in."]
+            f"Plots and tables from [{_cell(rel)}/]({_href(graph.results_dir, readme_dir)}/): "
+            "plots are shown, tables are linked as CSV (never copied in)."]
     sample = next(iter(sorted(graph.results_dir.glob("*/meta.json"))), None)
     if sample is not None and _ignored_by_git(sample):
         head.append("")

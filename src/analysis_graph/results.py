@@ -125,6 +125,7 @@ def _write_value(folder: Path, name: str, value: Any) -> dict:
 
     # pandas
     if _is_instance(value, "pandas", "DataFrame"):
+        _csv_copy(folder, name, value, entry)
         try:
             value.to_parquet(folder / f"{name}.parquet")
             entry.update(format="parquet", file=f"{name}.parquet")
@@ -180,6 +181,32 @@ def describe(value: Any) -> dict:
     except Exception:
         pass
     return {}
+
+
+#: tables up to this many cells also get a CSV copy, which GitHub shows as a table and the
+#: README links to; bigger ones are kept only in their compact format
+CSV_MAX_CELLS = 2_000_000
+
+
+def _csv_copy(folder: Path, name: str, df: Any, entry: dict) -> None:
+    """Also save a table as ``<name>.csv``, for people (and GitHub) to read."""
+    try:
+        if int(df.shape[0]) * max(1, int(df.shape[1])) > CSV_MAX_CELLS:
+            return
+        df.to_csv(folder / f"{name}.csv", index=_has_named_index(df))
+        entry["csv"] = f"{name}.csv"
+    except Exception:
+        pass
+
+
+def _has_named_index(df: Any) -> bool:
+    """Keep the index in the CSV unless it's just 0, 1, 2, ..."""
+    try:
+        idx = df.index
+        return not (type(idx).__name__ == "RangeIndex" and idx.start == 0 and idx.step == 1
+                    and idx.name is None)
+    except Exception:
+        return True
 
 
 # ------------------------------------------------------------------ reading

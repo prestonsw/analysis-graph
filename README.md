@@ -475,6 +475,16 @@ arrow is labelled with the value it carries, and skipped steps are dashed. Under
 diagram, a table lists each step with links to its `.py` file (and any `.sql` it runs),
 where its inputs come from, its outputs, and the first line of its docstring.
 
+Then **Results** maps the steps to what they produced: plots are shown (the saved PNG),
+and tables are linked as CSV files, which GitHub displays as tables, with their size and
+column names. A step that writes its own `.csv` or `.png` and returns its path gets the
+same. Other outputs are left out, and no data is copied into the README. Tables are saved
+as CSV next to their usual format (up to 2 million cells; bigger ones aren't listed). The
+section is refreshed at the end of every run, single cards and "Run only this card"
+included, and after clearing results; it's only rewritten when something changed. For the
+plots and CSVs to show on GitHub, commit the results folder (`my.results/`), or the parts
+you want to share; if git ignores it, the section says so.
+
 The diagram sits between `<!-- analysis-graph:start my.graph.json ... -->` and
 `<!-- analysis-graph:end my.graph.json -->`; the rest of the README is yours and is left
 alone (the README is created if missing). Several graphs in one folder each get a block.

@@ -30,29 +30,9 @@ flowchart LR
 
 #### Results
 
-Saved in [demo.results/](demo.results/). Plots are shown; data files are linked, never copied in.
+Plots and tables from [demo.results/](demo.results/): plots are shown, tables are linked as CSV (never copied in).
 
-**generate** · ran 2026-12-08 02:13 · 0.0 s
-
-- `values`: [values.json](demo.results/generate/values.json) · list, 200 items
-
-**smooth_short** · ran 2026-12-08 02:13 · 0.0 s
-
-- `smoothed`: [smoothed.json](demo.results/smooth_short/smoothed.json) · list, 200 items
-
-**smooth_long** · ran 2026-12-08 02:13 · 0.0 s
-
-- `smoothed`: [smoothed.json](demo.results/smooth_long/smoothed.json) · list, 200 items
-
-**summarize** · ran 2026-12-08 02:13 · 0.7 s · [printed output](demo.results/summarize/stdout.txt)
-
-- `stats`: [stats.json](demo.results/summarize/stats.json) · dict, 5 items
-
-**compare** · ran 2026-12-08 02:13 · 0.7 s
-
-- `mean_abs_diff`: [mean_abs_diff.json](demo.results/compare/mean_abs_diff.json) · 0.841909
-
-**plot** · ran 2026-12-08 02:13 · 0.6 s
+**plot** · ran 2026-12-08 02:16
 
 ![plot: figure](demo.results/plot/figure.png)
 <!-- analysis-graph:end demo.graph.json -->

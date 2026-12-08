@@ -3,8 +3,8 @@
   "node": "compare",
   "file": "nodes/compare.py",
   "cache_key": "1cb4b6d99e1f0b66",
-  "finished_at": "2026-12-08T02:13:03+0000",
-  "duration": 0.7177840099999457,
+  "finished_at": "2026-12-08T02:16:12+0000",
+  "duration": 0.6435029490000375,
   "outputs": {
     "mean_abs_diff": {
       "saved": true,

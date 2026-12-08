@@ -3,8 +3,8 @@
   "node": "plot",
   "file": "nodes/plot.py",
   "cache_key": "4a506ddbac7e4966",
-  "finished_at": "2026-12-08T02:13:03+0000",
-  "duration": 0.5884903539999868,
+  "finished_at": "2026-12-08T02:16:12+0000",
+  "duration": 0.5377170550000301,
   "outputs": {
     "figure": {
       "saved": true,

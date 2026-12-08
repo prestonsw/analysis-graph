@@ -131,51 +131,78 @@ def _results_part(tmp_path):
     return text[text.index("#### Results"):] if "#### Results" in text else ""
 
 
+def make_tables(tmp_path):
+    __import__("pytest").importorskip("pandas")
+    write(tmp_path / "steps" / "load.py", "import pandas as pd\n"
+          "def run(n=3):\n    print('secret-ish row text stays out')\n"
+          "    return {'df': pd.DataFrame({'region': ['n', 's', 'w'][:n], 'revenue': [1.5, 2.5, 3.5][:n]}),\n"
+          "            'note': 'TOP SECRET VALUE', 'count': n}\n")
+    write(tmp_path / "steps" / "own.py", "import pandas as pd\n"
+          "def run(df):\n    df.to_csv('out/own table.csv', index=False)\n"
+          "    return {'path': 'out/own table.csv'}\n")
+    write(tmp_path / "steps" / "boom.py", "def run(df):\n    raise ValueError('x')\n")
+    (tmp_path / "out").mkdir()
+    g = Graph(tmp_path, path=tmp_path / "t.graph.json")
+    g.add("steps/load.py")
+    g.add("steps/own.py")
+    g.add("steps/boom.py")
+    g.connect("load.df", "own.df")
+    g.connect("load.df", "boom.df")
+    g.save()
+    return g
+
+
+def test_results_show_only_csv_tables_and_png_plots(tmp_path):
+    g = make_tables(tmp_path)
+    g.run()
+    part = _results_part(tmp_path)
+    # tables: a CSV copy, linked with its size; GitHub shows CSV files as tables
+    assert "- `df`: [df.csv](t.results/load/df.csv) · 3 rows × 2 columns (`region`, `revenue`)" in part
+    assert (tmp_path / "t.results" / "load" / "df.csv").read_text().startswith("region,revenue\n")
+    # a CSV the step wrote itself and returned the path of
+    assert "- `path`: [own table.csv](out/own%20table.csv) · 3 rows × 2 columns" in part
+    # nothing else: no text, numbers, printed output or failures, and no data copied in
+    for absent in ("note", "count", "TOP SECRET", "secret-ish", "printed output", "boom", "failed"):
+        assert absent not in part, absent
+    meta = json.loads((tmp_path / "t.results" / "load" / "meta.json").read_text())
+    assert meta["outputs"]["df"]["summary"] == {"rows": 3, "columns": 2, "names": ["region", "revenue"]}
+    assert meta["outputs"]["df"]["csv"] == "df.csv"
+
+
 def test_results_follow_runs_single_cards_and_clears(tmp_path):
-    g = make(tmp_path)
+    g = make_tables(tmp_path)
     assert _results_part(tmp_path) == ""  # nothing run yet
-    g.run("clean")  # a single card (and what it needs)
+    g.run("load")  # a single card
     part = _results_part(tmp_path)
-    assert "**load**" in part and "**Clean \"rows\"**" in part and "forecast" not in part
-    assert "- `df`: [df.json](sales.results/load/df.json) · list, 3 items" in part
-    g.run_only("forecast")  # "Run only this card"
-    part = _results_part(tmp_path)
-    assert "- `forecast`: [forecast.json](sales.results/forecast/forecast.json) · 1" in part
+    assert "df.csv" in part and "own table.csv" not in part
+    g.run_only("own")  # "Run only this card"
+    assert "own%20table.csv" in _results_part(tmp_path)
     # nothing changed: a run that reuses everything doesn't touch the README
+    g.run()
     before = (tmp_path / "README.md").stat().st_mtime_ns
     g.run()
     assert (tmp_path / "README.md").stat().st_mtime_ns == before
-    token = g.clear_results("forecast")
-    assert "forecast.json" not in _results_part(tmp_path)
+    token = g.clear_results("load")
+    assert "df.csv" not in _results_part(tmp_path)
     g.restore_results(token)
-    assert "forecast.json" in _results_part(tmp_path)
+    assert "df.csv" in _results_part(tmp_path)
     # an edit made from another process (CLI, loaded without results) keeps the section
-    g2 = Graph.load(tmp_path / "sales.graph.json", save_results=False)
-    g2.set_param("load", "n", 3)
+    g2 = Graph.load(tmp_path / "t.graph.json", save_results=False)
+    g2.set_param("load", "n", 2)
     g2.save()
-    assert "forecast.json" in _results_part(tmp_path)
+    assert "df.csv" in _results_part(tmp_path)
+    g.set_param("load", "n", 2)
+    g.run("load")
+    assert "2 rows × 2 columns" in _results_part(tmp_path)
 
 
-def test_results_show_plots_tables_and_failures_without_copying_data(tmp_path):
-    pd = __import__("pytest").importorskip("pandas")
-    write(tmp_path / "table.py", "import pandas as pd\n"
-          "def run():\n    print('secret-ish row text stays out')\n"
-          "    return {'df': pd.DataFrame({'region': ['n', 's'], 'revenue': [1.5, 2.5]}),\n"
-          "            'note': 'TOP SECRET VALUE'}\n")
-    write(tmp_path / "boom.py", "def run():\n    raise ValueError('x')\n")
-    g = Graph(tmp_path, path=tmp_path / "t.graph.json")
-    g.add("table.py")
-    g.add("boom.py")
-    g.save()
-    g.run()
-    part = _results_part(tmp_path)
-    assert "2 rows × 2 columns (`region`, `revenue`)" in part
-    assert "[printed output](t.results/table/stdout.txt)" in part
-    assert "TOP SECRET VALUE" not in part and "secret-ish" not in part  # links, not data
-    assert "`note`: [note.json](t.results/table/note.json) · text, 16 characters" in part
-    assert "**boom**" in part and "**failed** on its last run" in part
-    meta = json.loads((tmp_path / "t.results" / "table" / "meta.json").read_text())
-    assert meta["outputs"]["df"]["summary"] == {"rows": 2, "columns": 2, "names": ["region", "revenue"]}
+def test_big_tables_get_no_csv_copy(tmp_path, monkeypatch):
+    from analysis_graph import results
+    monkeypatch.setattr(results, "CSV_MAX_CELLS", 4)
+    g = make_tables(tmp_path)
+    g.run("load")
+    assert not (tmp_path / "t.results" / "load" / "df.csv").exists()
+    assert "df.csv" not in _results_part(tmp_path)
 
 
 def test_plots_are_inline_images(tmp_path):
@@ -183,11 +210,17 @@ def test_plots_are_inline_images(tmp_path):
     write(tmp_path / "fig.py", "def run():\n    import matplotlib\n    matplotlib.use('Agg')\n"
           "    import matplotlib.pyplot as plt\n    fig, ax = plt.subplots()\n    ax.plot([1, 2])\n"
           "    plt.close(fig)\n    return {'figure': fig}\n")
+    write(tmp_path / "png.py", "import shutil\ndef run(src):\n    return {'img': src}\n")
     g = Graph(tmp_path, path=tmp_path / "f.graph.json")
     g.add("fig.py", label="Trend")
     g.save()
     g.run()
     assert "![Trend: figure](f.results/fig/figure.png)" in _results_part(tmp_path)
+    # a PNG the step points at is shown too
+    g.add("png.py", src="f.results/fig/figure.png")
+    g.save()
+    g.run()
+    assert "![png: img](f.results/fig/figure.png)" in _results_part(tmp_path)
 
 
 def test_ignored_results_get_a_note(tmp_path):
@@ -199,7 +232,8 @@ def test_ignored_results_get_a_note(tmp_path):
         pytest.skip("needs git")
     subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
     (tmp_path / ".gitignore").write_text("*.results/\n")
-    g = make(tmp_path)
+    g = make_tables(tmp_path)
+    (tmp_path / ".gitignore").write_text("*.results/\n")
     g.run()
     assert "is ignored by git" in _results_part(tmp_path)
     (tmp_path / ".gitignore").write_text("")
