@@ -133,6 +133,7 @@ function render({ model, el }) {
 
   // ------------------------------------------------------------ skeleton
   const runAllBtn = h("button", { class: "ag-btn ag-primary", title: "Run every node (unchanged nodes are skipped)", onclick: () => model.send({ type: "run" }) }, "▶ Run all");
+  const stopBtn = h("button", { class: "ag-btn ag-stop", title: "Stop the run. Snowflake queries in flight are cancelled.", onclick: () => model.send({ type: "stop" }) }, "■ Stop");
   const forceBtn = h("button", { class: "ag-btn", title: "Re-run every node, ignoring cached results", onclick: () => model.send({ type: "run", force: true }) }, "⟳ Re-run all");
   const refreshBtn = h("button", { class: "ag-btn", title: "Re-read files from disk", onclick: () => { model.send({ type: "refresh" }); if (viewing) requestSource(viewing); } }, "↻ Reload files");
   const fitBtn = h("button", { class: "ag-btn", title: "Fit graph to view", onclick: () => fit() }, "⤢ Fit");
@@ -152,7 +153,7 @@ function render({ model, el }) {
   const workersSel = h("select", { class: "ag-select", title: "How many steps can run at the same time. Steps that don't depend on each other run side by side." });
   workersSel.addEventListener("change", () => { model.set("max_workers", Number(workersSel.value)); model.save_changes(); });
   const workersBox = h("label", { class: "ag-workers" }, "Parallel ", workersSel);
-  const toolbar = h("div", { class: "ag-toolbar" }, runAllBtn, forceBtn, refreshBtn, workersBox, unskipBtn, h("span", { class: "ag-sep" }), zoomOut, zoomIn, fitBtn, tidyBtn, outputsBtn, h("span", { class: "ag-sep" }), pathLabel, saveState, saveBtn, notice);
+  const toolbar = h("div", { class: "ag-toolbar" }, runAllBtn, stopBtn, forceBtn, refreshBtn, workersBox, unskipBtn, h("span", { class: "ag-sep" }), zoomOut, zoomIn, fitBtn, tidyBtn, outputsBtn, h("span", { class: "ag-sep" }), pathLabel, saveState, saveBtn, notice);
 
   const fileFilter = h("input", { class: "ag-filter", placeholder: "Filter files…", oninput: () => renderFiles() });
   const fileList = h("div", { class: "ag-files" });
@@ -333,7 +334,9 @@ function render({ model, el }) {
       h("div", { class: "ag-node-actions" },
       h("button", { class: "ag-mini ag-code-btn", title: n.linked?.length ? `Read ${n.linked[0].file.split("/").pop()} (and the .py in the next tab)` : "Read this file's code", onclick: (e) => { e.stopPropagation(); openMain(n); } }, "</>"),
       h("button", { class: "ag-mini ag-skip-btn" + (n.skip ? " ag-on" : ""), title: n.skip ? "Skipped: runs leave this card out and use its last result. Click (or S) to include it again." : "Skip this card in runs and reuse its last result (S)", onclick: (e) => { e.stopPropagation(); toggleSkip(selected.has(n.id) ? [...selected] : [n.id], !n.skip); } }, "⏭"),
-      h("button", { class: "ag-mini", title: n.skip ? "Run this card anyway (it stays marked as skipped), plus what it depends on" : "Run this node and everything it depends on", onclick: (e) => { e.stopPropagation(); model.send({ type: "run", id: n.id }); } }, "▶"),
+      st?.state === "running"
+        ? h("button", { class: "ag-mini ag-stop-btn", title: "Stop this card. The rest of the run goes on; the cards below it wait.", onclick: (e) => { e.stopPropagation(); model.send({ type: "stop", id: n.id }); } }, "■")
+        : h("button", { class: "ag-mini", title: (n.skip ? "Run this card anyway (it stays marked as skipped), plus what it depends on" : "Run this card and everything it depends on") + ".\n⌥/Alt-click: run only this card, with the last results of the cards above it.", onclick: (e) => { e.stopPropagation(); runCard(n.id, e.altKey); } }, "▶"),
       h("button", { class: "ag-mini", title: "Remove from graph (the file is kept)", onclick: (e) => { e.stopPropagation(); model.send({ type: "remove", id: n.id }); } }, "×")));
     card.addEventListener("dblclick", (e) => {
       if (e.target.closest("button, input, textarea, details, .ag-handle, .ag-resize, .ag-chip, .ag-title")) return;
@@ -384,8 +387,8 @@ function render({ model, el }) {
     }
     card.append(h("div", { class: "ag-ports" }, ins, outs));
 
-    if (n.spec_error) card.append(h("pre", { class: "ag-error" }, n.spec_error));
-    else if (st?.error) card.append(h("pre", { class: "ag-error" }, st.error));
+    if (n.spec_error) card.append(h("pre", { class: "ag-error-text" }, n.spec_error));
+    else if (st?.error) card.append(errorBox(n.id, st));
 
     const previews = st?.previews || {};
     const keys = Object.keys(previews);
@@ -520,6 +523,30 @@ function render({ model, el }) {
     return chip;
   }
 
+  // A failed card's error: the lines from its own file, and the whole traceback on request.
+  const fullTrace = new Set(); // ids of cards showing the whole traceback
+  function errorBox(id, st) {
+    const box = h("div", { class: "ag-error-box" });
+    const pre = h("pre", { class: "ag-error-text" });
+    const show = () => {
+      const full = fullTrace.has(id) && st.trace;
+      pre.textContent = full ? st.trace : st.error;
+      pre.classList.toggle("ag-error-full", !!full);
+      if (toggle) toggle.textContent = full ? "Show less" : "Show full traceback";
+    };
+    const toggle = st.trace ? h("button", { class: "ag-link-btn ag-trace-btn", title: "Include the lines inside the libraries the step called",
+      onclick: (e) => { e.stopPropagation(); fullTrace.has(id) ? fullTrace.delete(id) : fullTrace.add(id); show(); } }) : null;
+    box.addEventListener("pointerdown", (e) => e.stopPropagation());
+    box.addEventListener("dblclick", (e) => e.stopPropagation());
+    show();
+    box.append(pre);
+    if (toggle) box.append(h("div", { class: "ag-error-actions" }, toggle,
+      h("button", { class: "ag-link-btn", title: "Copy the error text", onclick: (e) => { e.stopPropagation(); copyText(pre.textContent, "Error copied"); } }, "⧉ Copy")));
+    return box;
+  }
+
+  function runCard(id, only) { model.send(only ? { type: "run", id, only: true } : { type: "run", id }); }
+
   // Live timers on running steps, measured in the browser so the kernel's clock doesn't matter.
   const runningSince = new Map(); // node id -> performance.now() when it was first seen running
   function elapsed(id) { return fmtDur(((performance.now() - (runningSince.get(id) ?? performance.now())) / 1000)); }
@@ -531,6 +558,12 @@ function render({ model, el }) {
     if (!runningSince.size) return;
     for (const span of world.querySelectorAll(".ag-elapsed[data-id]")) span.textContent = ` · running ${elapsed(span.dataset.id)}`;
   }, 200);
+
+  function renderStopButton() {
+    const busy = Object.values(status).some((st) => st?.state === "running" || st?.queued);
+    stopBtn.style.display = busy ? "" : "none";
+    runAllBtn.disabled = busy;
+  }
 
   function renderWorkers() {
     const value = model.get("max_workers") || 0;
@@ -577,6 +610,7 @@ function render({ model, el }) {
     }
     for (const [id, entry] of nodeEls) if (!seen.has(id)) { ro.unobserve(entry.el); entry.el.remove(); nodeEls.delete(id); selected.delete(id); }
     markSelection();
+    renderStopButton();
     renderSkipButton();
     renderOutputsButton();
     empty.style.display = nodes.length ? "none" : "flex";
@@ -1405,9 +1439,17 @@ function render({ model, el }) {
     const tf = targetFile(target);
     const isImage = !!target.port && (target.image || tf?.image);
     const isTable = !!target.port && !!target.table;
-    if (!tf && !isImage && !isTable) return;
+    const isCard = !!target.id && !target.port && !target.file;
+    if (!tf && !isImage && !isTable && !isCard) return;
     e.preventDefault(); e.stopPropagation();
     const items = [];
+    if (isCard) {
+      if (status[target.id]?.state === "running") items.push(["Stop this card", () => model.send({ type: "stop", id: target.id })]);
+      else {
+        items.push(["Run with what it depends on", () => runCard(target.id, false)]);
+        items.push(["Run only this card", () => runCard(target.id, true)]);
+      }
+    }
     if (isImage) items.push(["Copy image", () => copyImage(target)]);
     if (isTable) {
       items.push(["Copy table (all rows)", () => copyTable(target)]);

@@ -286,7 +286,7 @@ body.vscode-high-contrast .ag-root {
   position: relative; z-index: 3; flex: none; user-select: text;
 }
 
-.ag-error {
+.ag-error-text {
   margin: 0 8px 8px;
   padding: 6px;
   font-size: 12.5px;
@@ -510,3 +510,13 @@ body.vscode-dark .ag-code.ag-editing { --ag-code-bg: #10171e; }
 .ag-table-view thead th { position: sticky; top: 0; background: var(--ag-panel); box-shadow: inset 0 -1px 0 var(--ag-border); z-index: 1; }
 .ag-table-view tbody th { color: var(--ag-muted); font-weight: 400; }
 .ag-table-view tbody tr:hover td { background: var(--ag-accent-soft); }
+
+/* ------------------------------------------------------------ errors and stopping */
+.ag-error-box { margin: 0 0 8px; }
+.ag-error-box .ag-error-text { margin-bottom: 4px; }
+.ag-error-text.ag-error-full { max-height: 320px; font-size: 12px; white-space: pre; word-break: normal; }
+.ag-error-actions { display: flex; gap: 4px; padding: 0 8px; }
+.ag-root .ag-btn.ag-stop { background: var(--ag-err); border-color: var(--ag-err); color: #fff; font-weight: 600; }
+.ag-root .ag-btn.ag-stop:hover { filter: brightness(1.08); }
+.ag-mini.ag-stop-btn { color: var(--ag-err); }
+.ag-mini.ag-stop-btn:hover { background: rgba(192, 57, 43, 0.12); color: var(--ag-err); }

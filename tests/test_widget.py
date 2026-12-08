@@ -347,3 +347,19 @@ def test_table_text_keeps_named_index():
     df = pd.DataFrame({"v": [1, 2]}, index=pd.Index(["a", "b"], name="key"))
     tsv, _html, rows = table_text(df)
     assert tsv.split("\n")[:3] == ["key\tv", "a\t1", "b\t2"] and rows == 2
+
+
+def test_stop_message_when_idle_and_run_only(tmp_path):
+    (tmp_path / "a.py").write_text("def run():\n    return {'v': 1}\n")
+    (tmp_path / "b.py").write_text("def run(v):\n    return {'w': v + 1}\n")
+    w = canvas(tmp_path / "x.graph.json")
+    send(w, type="add_file", file="a.py", x=0, y=0)
+    send(w, type="add_file", file="b.py", x=300, y=0)
+    send(w, type="connect", source="a", source_port="v", target="b", target_port="v")
+    send(w, type="stop")
+    assert w.notice["text"] == "Nothing is running"
+    send(w, type="run", id="b", only=True)
+    assert w.notice["level"] == "error" and w.notice["text"] == "Blocked: b"
+    send(w, type="run")
+    send(w, type="run", id="b", only=True)
+    assert w.notice["text"].startswith("Ran only b")

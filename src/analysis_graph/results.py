@@ -78,7 +78,7 @@ def write_node(folder: Path, node_id: str, file: str, cache_key: str, outputs: d
 
 
 def write_error(folder: Path, node_id: str, file: str, error: str, stdout: str,
-                duration: float | None) -> None:
+                duration: float | None, trace: str | None = None) -> None:
     """Record that a step failed: its error and what it printed, with no outputs."""
     tmp = folder.with_name(folder.name + ".tmp")
     if tmp.exists():
@@ -89,6 +89,8 @@ def write_error(folder: Path, node_id: str, file: str, error: str, stdout: str,
     meta = {"version": RESULTS_VERSION, "node": node_id, "file": file, "cache_key": None,
             "finished_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "duration": duration,
             "error": error, "outputs": {}}
+    if trace:
+        meta["trace"] = trace
     (tmp / META).write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
     remove_node(folder)
     tmp.replace(folder)

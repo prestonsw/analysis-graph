@@ -31,6 +31,16 @@ class GraphError(Exception):
     pass
 
 
+class RunStopped(BaseException):
+    """Raised inside the steps of a run that :meth:`Graph.stop` stopped. Like
+    ``KeyboardInterrupt``, it isn't an ``Exception``, so a step's own ``except Exception``
+    doesn't swallow it."""
+
+
+class _StepStopped(BaseException):
+    """Raised inside one step that :meth:`Graph.stop` was asked to stop."""
+
+
 #: suffixes of script/config files a step can point at through an input (see Graph.linked_files)
 LINKED_SUFFIXES = {".sql", ".hql", ".prql", ".yaml", ".yml", ".json", ".toml", ".txt", ".md",
                    ".sh", ".r", ".jinja", ".j2", ".graphql", ".gql", ".ini", ".cfg"}
@@ -55,6 +65,9 @@ class Node:
     state: str = "idle"  # idle | stale | running | done | error | blocked
     outputs: dict[str, Any] = field(default_factory=dict, repr=False)
     error: str | None = None
+    #: the whole traceback when the step raised, library frames included (``error`` has
+    #: only the lines from the step's own file)
+    trace: str | None = None
     stdout: str = ""
     duration: float | None = None
     cache_key: str | None = None
@@ -120,6 +133,11 @@ class Graph:
         #: it can be seen on GitHub (saved in the graph file; see :mod:`analysis_graph.mermaid`)
         self.mermaid = mermaid
         self._queued: set[str] = set()
+        self._only: bool = False  # the run in progress is run_only()
+        self._executing = _Executing()  # steps running code right now, for stop()
+        self._stop_run = threading.Event()  # stop() was called for the whole run
+        self._stop_steps: set[str] = set()  # steps stop() was called for
+        self._stopped_run = False  # the last run was stopped
         self._snowflake_settings: dict[str, Any] = {}
         self._snowflake: _sf.Snowflake | None = None
         if snowflake is not None:
@@ -436,6 +454,55 @@ class Graph:
         with self.lock:
             return self._run(targets, force, max_workers, skip)
 
+    def run_only(self, node_id: str, max_workers: int | None = None) -> "Graph":
+        """Run just ``node_id``, even if it is unchanged, feeding it the last results of the
+        steps above it instead of running them again. It is blocked if a step it reads
+        from has no result yet."""
+        if node_id not in self.nodes:
+            raise GraphError(f"Unknown node {node_id!r}")
+        with self.lock:
+            self._only = True
+            try:
+                return self._run((node_id,), True, max_workers, self.parents(node_id) - {node_id})
+            finally:
+                self._only = False
+
+    def stop(self, node_id: str | None = None) -> bool:
+        """Stop the run in progress, or only the step ``node_id`` (the rest of the run goes
+        on, and the steps below it are blocked). Call it from another thread: a run holds
+        the one that started it.
+
+        Snowflake queries the stopped steps are waiting on are cancelled. Python code stops
+        at its next line; a long call into a library (or a ``time.sleep``) finishes first,
+        but the canvas lets go of a step on a worker thread right away. Returns False if
+        nothing was running.
+        """
+        threads = self._executing.threads(node_id)
+        if node_id is None:
+            if not self.lock.acquire(blocking=False):  # a run (or an edit) holds it
+                self._stop_run.set()
+            else:
+                self.lock.release()
+                if not threads:
+                    return False
+                self._stop_run.set()
+            self._executing.interrupt(None, RunStopped)
+        else:
+            if not threads:
+                return False
+            self._stop_steps.add(node_id)
+            self._executing.interrupt(node_id, _StepStopped)
+        if self._snowflake is not None:
+            for t in (threads if node_id is not None else [None]):
+                with contextlib.suppress(Exception):
+                    self._snowflake.cancel_running(t)
+        return True
+
+    @property
+    def stopped(self) -> bool:
+        """True if the last run was stopped with :meth:`stop`."""
+        return self._stopped_run
+
     def _run(self, targets, force, max_workers, skip) -> "Graph":
         skip = {skip} if isinstance(skip, str) else set(skip)
         for nid in skip:
@@ -456,10 +523,17 @@ class Graph:
         # with a target named, the steps it overrides are run even if marked skipped
         self._run_unskip = {t for t in targets if self.nodes[t].skip}
         progress = _Progress(self) if self.publish_progress and self.save_results else None
+        self._stop_run.clear()
+        self._stop_steps.clear()
+        self._stopped_run = False
         try:
             with _run_environment(self.workspace, dirs):
                 self._schedule(order, force, workers, skipping)
+        except RunStopped:
+            self._stopped_run = True
         finally:
+            self._stop_run.clear()
+            self._stop_steps.clear()
             if progress is not None:
                 progress.close()
             self._run_skip, self._run_unskip = set(), set()
@@ -520,8 +594,18 @@ class Graph:
         def on_main_thread(nid: str) -> bool:
             return pool is None or self.nodes[nid].spec.main_thread
 
+        def let_go(job: _Job) -> None:
+            """A step stop() was asked for that is still busy in a library call: show it
+            stopped now and go on; its thread finishes in the background."""
+            self._complete(job, _Outcome({}, "Stopped.", "", time.perf_counter()))
+            release(job.nid)
+
         try:
             while ready or running:
+                if self._stop_run.is_set():
+                    raise RunStopped()
+                for fut in [f for f, j in running.items() if j.nid in self._stop_steps and not f.done()]:
+                    let_go(running.pop(fut))
                 # start everything that can go on a worker thread
                 for nid in [n for n in ready if not on_main_thread(n)]:
                     if len(running) >= workers:
@@ -531,7 +615,7 @@ class Graph:
                     if job is None:
                         release(nid)
                         continue
-                    running[pool.submit(_execute, job)] = job
+                    running[pool.submit(_execute, job, self._executing)] = job
                 if any(not on_main_thread(n) for n in ready) and len(running) < workers:
                     continue  # a cache hit freed a slot (or released children); fill it first
                 # then one main-thread step, if there is room for it
@@ -540,13 +624,13 @@ class Graph:
                     ready.remove(main)
                     job = current = self._start(main, force, main in skipping)
                     if job is not None:
-                        self._complete(job, _execute(job))
+                        self._complete(job, _outcome(lambda: _execute(job, self._executing)))
                     current = None
                     release(main)
                     # collect whatever finished meanwhile before starting more
                     for fut in [f for f in running if f.done()]:
                         job = running.pop(fut)
-                        self._complete(job, fut.result())
+                        self._complete(job, _outcome(fut.result))
                         release(job.nid)
                     continue
                 if not running:
@@ -554,17 +638,18 @@ class Graph:
                 finished, _ = wait(running, timeout=0.25, return_when=FIRST_COMPLETED)
                 for fut in sorted(finished, key=lambda f: position[running[f].nid]):
                     job = running.pop(fut)
-                    self._complete(job, fut.result())
+                    self._complete(job, _outcome(fut.result))
                     release(job.nid)
-        except BaseException:
-            # interrupted (e.g. the kernel's stop button): steps already running on worker
-            # threads can't be stopped, so they finish in the background and are discarded
+        except BaseException as exc:
+            # interrupted (e.g. the kernel's stop button, or stop()): steps still running on
+            # worker threads finish in the background and are discarded
+            word = "Stopped." if isinstance(exc, RunStopped) else "Interrupted."
             if current is not None and current.nid in self.nodes:
-                self._finish(self.nodes[current.nid], "error", error="Interrupted.")
-            for job in running.values():
+                self._finish(self.nodes[current.nid], "error", error=word)
+            for fut, job in running.items():
                 if job.nid in self.nodes:
-                    self._finish(self.nodes[job.nid], "error",
-                                 error="Interrupted. The step may still be finishing in the background.")
+                    self._finish(self.nodes[job.nid], "error", error=word if fut.done() else
+                                 f"{word} The step may still be finishing in the background.")
             if self._snowflake is not None:  # stop queries still running in Snowflake
                 with contextlib.suppress(Exception):
                     self._snowflake.cancel_running()
@@ -613,7 +698,8 @@ class Graph:
             return
         node.stdout = outcome.stdout
         if outcome.error is not None:
-            self._finish(node, "error", error=outcome.error, start=outcome.start)
+            self._finish(node, "error", error=outcome.error, start=outcome.start,
+                         trace=outcome.trace if outcome.trace != outcome.error else None)
             return
         node.outputs = outcome.outputs
         node.cache_key = job.cache_key
@@ -635,6 +721,10 @@ class Graph:
             if edge is not None:
                 src = self.nodes[edge.source]
                 if self._skipping(src.id) and src.state != "done":
+                    if not self.has_result(src.id) and self._only:
+                        return {}, None, ("blocked", f"{src.id} has no result to use yet. Run it "
+                                                     f"first, or use ▶ to run this step with "
+                                                     f"what it depends on.")
                     if not self.has_result(src.id):
                         return {}, None, ("blocked", f"{src.id} is skipped and has no saved "
                                                      f"result to use. Run it once, or un-skip it.")
@@ -669,9 +759,11 @@ class Graph:
     def _skipping(self, node_id: str) -> bool:
         return self.is_skipped(node_id) and node_id not in self._run_unskip
 
-    def _finish(self, node: Node, state: str, error: str | None = None, start: float | None = None):
+    def _finish(self, node: Node, state: str, error: str | None = None, start: float | None = None,
+                trace: str | None = None):
         node.state = state
         node.error = error
+        node.trace = trace
         node.duration = time.perf_counter() - start if start is not None else None
         if state != "done":
             node.outputs = {}
@@ -740,7 +832,7 @@ class Graph:
             return
         with contextlib.suppress(OSError):
             _results.write_error(folder, node.id, node.file, node.error or "", node.stdout,
-                                 node.duration)
+                                 node.duration, node.trace)
             self._meta_stats[node.id] = _stat(folder / _results.META)
 
     def _forget_results(self, node_id: str) -> None:
@@ -785,6 +877,7 @@ class Graph:
         if meta.get("error") is not None:
             node.outputs, node.cache_key = {}, None
             node.state, node.error = "error", meta["error"]
+            node.trace = meta.get("trace")
             node.stdout = _results.read_stdout(folder)
             node.duration = meta.get("duration")
             return "error"
@@ -1236,10 +1329,49 @@ class _Outcome:
     outputs: dict[str, Any]
     error: str | None
     stdout: str
-    start: float
+    start: float | None
+    trace: str | None = None  # the whole traceback, when the step raised
 
 
-def _execute(job: _Job) -> _Outcome:
+class _Executing:
+    """Which thread is running which step's code right now, so stop() can interrupt it."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._threads: dict[str, int] = {}
+
+    def enter(self, nid: str) -> None:
+        with self._lock:
+            self._threads[nid] = threading.get_ident()
+
+    def leave(self, nid: str) -> None:
+        with self._lock:
+            self._threads.pop(nid, None)
+
+    def threads(self, nid: str | None = None) -> list[int]:
+        with self._lock:
+            return [t for n, t in self._threads.items() if nid is None or n == nid]
+
+    def interrupt(self, nid: str | None, exc_type: type) -> None:
+        """Raise ``exc_type`` in the threads running ``nid`` (or every step) at their next
+        line of Python. Done under the lock, so it can't land after the step has left."""
+        import ctypes
+        with self._lock:
+            for n, t in self._threads.items():
+                if nid is None or n == nid:
+                    ctypes.pythonapi.PyThreadState_SetAsyncExc(ctypes.c_ulong(t), ctypes.py_object(exc_type))
+
+
+def _outcome(call: Callable[[], "_Outcome"]) -> "_Outcome":
+    """A step's outcome, or "Stopped." if stop() stopped it (the scheduler then stops the
+    rest of the run itself, if that is what was asked)."""
+    try:
+        return call()
+    except (_StepStopped, RunStopped):
+        return _Outcome({}, "Stopped.", "", None)
+
+
+def _execute(job: _Job, executing: _Executing | None = None) -> _Outcome:
     """Run a node's code. Safe to call from any thread."""
     buf = io.StringIO()
     start = time.perf_counter()
@@ -1248,12 +1380,20 @@ def _execute(job: _Job) -> _Outcome:
     previous_sf = getattr(_sf._current, "session", None)
     _sf._current.session = job.kwargs.get(_sf.PARAM, job.snowflake)
     try:
-        with _capture_stdout(buf):
-            exec(compile(job.source, str(job.path), "exec"), namespace)
-            result = namespace["run"](**job.kwargs)
+        if executing is not None:
+            executing.enter(job.nid)
+        try:
+            with _capture_stdout(buf):
+                exec(compile(job.source, str(job.path), "exec"), namespace)
+                result = namespace["run"](**job.kwargs)
+        finally:
+            if executing is not None:
+                executing.leave(job.nid)
         outputs = _normalize_outputs(result, job.outputs)
+    except _StepStopped:
+        return _Outcome({}, "Stopped.", buf.getvalue(), start)
     except (Exception, SystemExit):
-        return _Outcome({}, _short_traceback(job.path), buf.getvalue(), start)
+        return _Outcome({}, _short_traceback(job.path), buf.getvalue(), start, _full_traceback())
     finally:
         _sf._current.session = previous_sf
     return _Outcome(outputs, None, buf.getvalue(), start)
@@ -1358,6 +1498,13 @@ def _normalize_outputs(result: Any, declared: list[str]) -> dict[str, Any]:
     if isinstance(result, tuple) and len(result) == len(declared):
         return dict(zip(declared, result))
     raise GraphError(f"Could not map return value of type {type(result).__name__} to outputs {declared}")
+
+
+def _full_traceback() -> str:
+    """The whole traceback, from the step's code down, leaving out analysis-graph's own
+    frame that called it."""
+    etype, exc, tb = sys.exc_info()
+    return "".join(traceback.format_exception(etype, exc, tb.tb_next if tb else None))
 
 
 def _short_traceback(path: Path) -> str:

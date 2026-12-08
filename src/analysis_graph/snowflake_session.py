@@ -87,7 +87,7 @@ class Snowflake:
         self._connect_fn = connect
         self._conn: Any = None
         self._lock = threading.RLock()
-        self._running: set = set()  # cursors with a statement in flight
+        self._running: dict = {}  # cursor with a statement in flight -> the thread running it
         #: how many times a connection has been opened (handy in tests and for debugging)
         self.logins = 0
 
@@ -199,11 +199,12 @@ class Snowflake:
         sql = f"SELECT * FROM {name}" + (f" LIMIT {int(limit)}" if limit else "")
         return self.query(sql)
 
-    def cancel_running(self) -> int:
-        """Ask Snowflake to stop every query still running from this session's cursors."""
+    def cancel_running(self, thread: int | None = None) -> int:
+        """Ask Snowflake to stop every query still running from this session's cursors, or
+        only those started from ``thread`` (a ``threading.get_ident()``)."""
         cancelled = 0
         with self._lock:
-            running = list(self._running)
+            running = [c for c, t in self._running.items() if thread is None or t == thread]
         for cur in running:
             qid = getattr(cur, "sfqid", None)
             if not qid:
@@ -227,7 +228,7 @@ class Snowflake:
         for attempt in (1, 2):
             cur = self.cursor()
             with self._lock:
-                self._running.add(cur)
+                self._running[cur] = threading.get_ident()
             try:
                 cur.execute(sql, params) if params is not None else cur.execute(sql)
                 return handle(cur)
@@ -238,7 +239,7 @@ class Snowflake:
                 raise
             finally:
                 with self._lock:
-                    self._running.discard(cur)
+                    self._running.pop(cur, None)
                 try:
                     cur.close()
                 except Exception:
