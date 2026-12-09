@@ -83,7 +83,7 @@ function routeWires(rects, wires, keep = null) {
   function finish() {
     for (const [id, pts] of kept) out.set(id, pts);
     for (const [id, pts] of out) out.raw.set(id, pts.map((p) => ({ ...p })));
-    spreadLanes(out, rects);
+    spreadLanes(out, rects, new Map(ends.map((e) => [e.w.id, e.w.key])));
   }
 
   // Grid lines: card edges, the edges of the bands around them, the middle of each gap between
@@ -175,11 +175,12 @@ function routeWires(rects, wires, keep = null) {
         const len = Math.abs(xs[nx] - xs[x]) + Math.abs(ys[ny] - ys[y]);
         const who = used.get(stepK * 2 + (nd & 1));
         let cost = len * ((nd & 1) ? (xMid[x] ? 1 : 1.2) : (yMid[y] ? 1 : 1.2));
-        // a gap already holding other outputs' wires costs more, so wires spread over the free gaps
+        // a gap already holding other outputs' wires costs more, so wires spread over the free
+        // gaps; one holding only this output's wires costs less, so siblings follow one trunk
         let others = 0;
         if (who) for (const k2 of who) if (k2 !== key) others++;
         if ((nd & 1) ? S.vStep[stepK] : S.hStep[stepK]) cost *= 4 + 4 * others; // close along a card, worse when crowded
-        else cost *= 1 + 1.5 * others;
+        else cost *= others ? 1 + 1.5 * others : who?.has(key) ? 0.4 : 1;
         const pin = pinned.get(nk);
         if (pin !== undefined && pin !== key && nk !== tk) cost += 400;
         if (nd !== d) cost += WIRE_BEND;
@@ -242,10 +243,11 @@ function simplify(pts) {
 }
 
 // Wires that run along the same line over the same stretch are moved apart into lanes, one
-// per wire, so no two wires ever lie on top of each other. The lanes are ordered so the wires
+// per output (wires from the same output stay together as one trunk until they branch off), so
+// wires from different outputs never lie on top of each other. The lanes are ordered so the wires
 // cross each other least where they turn off, and squeezed (never past the cards on either
 // side) where the gap is narrow.
-function spreadLanes(routes, rects) {
+function spreadLanes(routes, rects, keyOf) {
   for (const vertical of [true, false]) {
     const along = vertical ? "y" : "x", across = vertical ? "x" : "y";
     const lo0 = vertical ? (r) => r.y : (r) => r.x, len0 = vertical ? (r) => r.h : (r) => r.w;
@@ -258,7 +260,7 @@ function spreadLanes(routes, rects) {
         // which side the legs before and after this one go to: -1 left/up, 1 right/down
         const sideIn = i > 0 ? Math.sign(pts[i - 1][across] - p[across]) : 0, sideOut = i < pts.length - 2 ? Math.sign(pts[i + 2][across] - q[across]) : 0;
         // the first and last legs are level with the handles: they stay, and others move aside
-        segs.push({ id, i, fixed: i === 0 || i === pts.length - 2, at: p[across], lo: Math.min(p[along], q[along]), hi: Math.max(p[along], q[along]),
+        segs.push({ id, key: keyOf.get(id), i, fixed: i === 0 || i === pts.length - 2, at: p[across], lo: Math.min(p[along], q[along]), hi: Math.max(p[along], q[along]),
           ends: [[p[along], sideIn], [q[along], sideOut]] });
       }
     }
@@ -270,9 +272,13 @@ function spreadLanes(routes, rects) {
       // clusters of overlapping stretches
       let cl = [], hi = -Infinity, lo = Infinity;
       const flush = () => {
-        const ids = [...new Set(cl.filter((sg) => !sg.fixed).map((sg) => sg.id))];
         const fixed = cl.filter((sg) => sg.fixed);
-        const group = ids.map((id) => cl.filter((sg) => !sg.fixed && sg.id === id));
+        const fixedKeys = new Set(fixed.map((sg) => sg.key));
+        // a sibling running alongside a pinned leg of its own output stays on it
+        const free = cl.filter((sg) => !sg.fixed && !fixedKeys.has(sg.key));
+        for (const sg of cl) if (!sg.fixed && fixedKeys.has(sg.key)) fixed.push(sg);
+        const ids = [...new Set(free.map((sg) => sg.key))];
+        const group = ids.map((k) => free.filter((sg) => sg.key === k));
         if (fixed.length) group.push(fixed);
         if (ids.length && group.length > 1) {
           const order = laneOrder(group);
