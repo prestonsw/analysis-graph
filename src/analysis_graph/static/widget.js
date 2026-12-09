@@ -50,7 +50,7 @@ const snap = (v) => Math.round(v / GRID) * GRID;
 const WIRE_CLEAR = 14; // how far a wire stays from a card
 const WIRE_STUB = 22; // straight run out of an output and into an input
 const WIRE_BEND = 36; // a bend costs as much as this much extra length
-const WIRE_LANE = 7; // space between wires sharing a gap
+const WIRE_LANE = 12; // space between wires side by side in a gap (less where the gap is narrow)
 const WIRE_RADIUS = 60; // corners are rounded as wide as the legs allow, up to this
 
 // rects: [{x, y, w, h}] card boxes. wires: [{id, key, a: {x, y}, b: {x, y}}], a the output
@@ -83,7 +83,7 @@ function routeWires(rects, wires, keep = null) {
   function finish() {
     for (const [id, pts] of kept) out.set(id, pts);
     for (const [id, pts] of out) out.raw.set(id, pts.map((p) => ({ ...p })));
-    spreadLanes(out, new Map(ends.map((e) => [e.w.id, e.w.key])));
+    spreadLanes(out, rects);
   }
 
   // Grid lines: card edges, the edges of the bands around them, the middle of each gap between
@@ -175,8 +175,13 @@ function routeWires(rects, wires, keep = null) {
         const len = Math.abs(xs[nx] - xs[x]) + Math.abs(ys[ny] - ys[y]);
         const who = used.get(stepK * 2 + (nd & 1));
         let cost = len * ((nd & 1) ? (xMid[x] ? 1 : 1.2) : (yMid[y] ? 1 : 1.2));
-        if (who) cost *= who.has(key) ? 0.4 : who.size > 0 ? 1.5 : 1;
-        if ((nd & 1) ? S.vStep[stepK] : S.hStep[stepK]) cost *= 4; // close along a card
+        // a gap already holding other outputs' wires costs more, so wires spread over the free gaps
+        let others = 0;
+        if (who) for (const k2 of who) if (k2 !== key) others++;
+        if ((nd & 1) ? S.vStep[stepK] : S.hStep[stepK]) cost *= 4 + 4 * others; // close along a card, worse when crowded
+        else cost *= 1 + 1.5 * others;
+        const pin = pinned.get(nk);
+        if (pin !== undefined && pin !== key && nk !== tk) cost += 400;
         if (nd !== d) cost += WIRE_BEND;
         if (nk === tk && nd !== 0) { if (nd === 2) continue; cost += WIRE_BEND; } // the last leg runs east, into the input
         const ns = nk * 4 + nd, ng = g[st] + cost;
@@ -187,6 +192,13 @@ function routeWires(rects, wires, keep = null) {
   }
 
   // Siblings one after another, longest first, so the shared trunk is laid down once.
+  // Where each wire leaves its output and enters its input: other wires keep off these points,
+  // so they never run along a leg that is pinned level with a handle.
+  const pinned = new Map();
+  for (const e of ends) for (const pt of [e.s, e.t]) {
+    const i = xi.get(Math.round(pt.x)), j = yi.get(Math.round(pt.y));
+    if (i !== undefined && j !== undefined) pinned.set(j * NX + i, e.w.key);
+  }
   todo.sort((p, q) => (p.w.key < q.w.key ? -1 : p.w.key > q.w.key ? 1 : (q.t.x - q.s.x) - (p.t.x - p.s.x)));
   for (const e of todo) {
     const sk = yi.get(Math.round(e.s.y)) * NX + xi.get(Math.round(e.s.x));
@@ -229,48 +241,74 @@ function simplify(pts) {
   return r;
 }
 
-// Wires from different outputs that run along the same line over the same stretch are moved
-// apart into lanes. The order of the lanes is chosen so the wires cross each other least where
-// they turn off.
-function spreadLanes(routes, keyOf) {
+// Wires that run along the same line over the same stretch are moved apart into lanes, one
+// per wire, so no two wires ever lie on top of each other. The lanes are ordered so the wires
+// cross each other least where they turn off, and squeezed (never past the cards on either
+// side) where the gap is narrow.
+function spreadLanes(routes, rects) {
   for (const vertical of [true, false]) {
     const along = vertical ? "y" : "x", across = vertical ? "x" : "y";
+    const lo0 = vertical ? (r) => r.y : (r) => r.x, len0 = vertical ? (r) => r.h : (r) => r.w;
+    const at0 = vertical ? (r) => r.x : (r) => r.y, size0 = vertical ? (r) => r.w : (r) => r.h;
     const segs = [];
     for (const [id, pts] of routes) {
-      // never the first or last leg: those are level with the handles
-      for (let i = 1; i < pts.length - 2; i++) {
+      for (let i = 0; i < pts.length - 1; i++) {
         const p = pts[i], q = pts[i + 1];
         if (Math.abs(p[across] - q[across]) > 0.5) continue;
-        // which side the legs before and after this one come from: -1 left/up, 1 right/down
-        const sideIn = Math.sign(pts[i - 1][across] - p[across]), sideOut = Math.sign(pts[i + 2][across] - q[across]);
-        segs.push({ id, key: keyOf.get(id), i, at: p[across], lo: Math.min(p[along], q[along]), hi: Math.max(p[along], q[along]),
+        // which side the legs before and after this one go to: -1 left/up, 1 right/down
+        const sideIn = i > 0 ? Math.sign(pts[i - 1][across] - p[across]) : 0, sideOut = i < pts.length - 2 ? Math.sign(pts[i + 2][across] - q[across]) : 0;
+        // the first and last legs are level with the handles: they stay, and others move aside
+        segs.push({ id, i, fixed: i === 0 || i === pts.length - 2, at: p[across], lo: Math.min(p[along], q[along]), hi: Math.max(p[along], q[along]),
           ends: [[p[along], sideIn], [q[along], sideOut]] });
       }
     }
     const byLine = new Map();
     for (const sg of segs) { const k = Math.round(sg.at); if (!byLine.has(k)) byLine.set(k, []); byLine.get(k).push(sg); }
     const shifts = [];
-    for (const line of byLine.values()) {
+    for (const [at, line] of byLine) {
       line.sort((p, q) => p.lo - q.lo);
       // clusters of overlapping stretches
-      let cl = [], hi = -Infinity;
+      let cl = [], hi = -Infinity, lo = Infinity;
       const flush = () => {
-        const keys = [...new Set(cl.map((sg) => sg.key))];
-        if (keys.length > 1) {
-          const group = keys.map((k) => cl.filter((sg) => sg.key === k));
+        const ids = [...new Set(cl.filter((sg) => !sg.fixed).map((sg) => sg.id))];
+        const fixed = cl.filter((sg) => sg.fixed);
+        const group = ids.map((id) => cl.filter((sg) => !sg.fixed && sg.id === id));
+        if (fixed.length) group.push(fixed);
+        if (ids.length && group.length > 1) {
           const order = laneOrder(group);
-          order.forEach((gi, lane) => { const off = (lane - (order.length - 1) / 2) * WIRE_LANE; for (const sg of group[gi]) shifts.push([sg, off]); });
+          // the room between the nearest cards on either side, along this stretch
+          let left = -Infinity, right = Infinity;
+          for (const r of rects) {
+            if (lo0(r) + len0(r) <= lo || lo0(r) >= hi) continue;
+            if (at0(r) + size0(r) <= at) left = Math.max(left, at0(r) + size0(r));
+            else if (at0(r) >= at) right = Math.min(right, at0(r));
+          }
+          const n = order.length, pad = 5;
+          if (fixed.length) {
+            // lanes either side of the legs that can't move
+            const f = order.indexOf(group.length - 1);
+            let sp = WIRE_LANE;
+            if (f > 0) sp = Math.min(sp, (at - left - pad) / f);
+            if (f < n - 1) sp = Math.min(sp, (right - at - pad) / (n - 1 - f));
+            sp = Math.max(2, sp);
+            order.forEach((gi, lane) => { if (gi !== group.length - 1) for (const sg of group[gi]) shifts.push([sg, (lane - f) * sp]); });
+          } else {
+            const sp = Math.max(2, Math.min(WIRE_LANE, (right - left - 2 * pad) / (n - 1)));
+            const half = ((n - 1) / 2) * sp;
+            const c = Math.max(left + pad + half, Math.min(right - pad - half, at));
+            order.forEach((gi, lane) => { const off = c - at + (lane - (n - 1) / 2) * sp; for (const sg of group[gi]) shifts.push([sg, off]); });
+          }
         }
-        cl = []; hi = -Infinity;
+        cl = []; hi = -Infinity; lo = Infinity;
       };
-      for (const sg of line) { if (sg.lo >= hi - 1) flush(); cl.push(sg); hi = Math.max(hi, sg.hi); }
+      for (const sg of line) { if (sg.lo >= hi - 1) flush(); cl.push(sg); hi = Math.max(hi, sg.hi); lo = Math.min(lo, sg.lo); }
       flush();
     }
     for (const [sg, off] of shifts) { const pts = routes.get(sg.id); pts[sg.i][across] += off; pts[sg.i + 1][across] += off; }
   }
 }
 
-// group[g]: the legs of one output on a shared line. Order the groups so that the legs that
+// group[g]: the legs of one wire on a shared line. Order the groups so that the legs that
 // turn off one side are on that side: a leg turning right at a point where another wire is
 // still running crosses it unless it is the righter one.
 function laneOrder(group) {
@@ -1085,10 +1123,13 @@ function render({ model, el }) {
       col.forEach((id, i) => order.set(id, i));
     });
     const x0 = Math.min(...nodes.map((n) => n.x)), y0 = Math.min(...nodes.map((n) => n.y));
-    const ROW_GAP = 40;
+    const ROW_GAP = 60; // room for wires to run between cards
+    // Each gap between columns is wide enough for the wires that pass through it to sit in
+    // their own lanes.
+    const passing = cols.map((_, ci) => edges.filter((e) => rank.has(e.source) && rank.has(e.target) && rank.get(e.source) <= ci && rank.get(e.target) > ci).length);
     let x = Math.round(x0 / GRID) * GRID;
     const moves = [];
-    for (const col of cols) {
+    for (const [ci, col] of cols.entries()) {
       if (!col) continue;
       let y = Math.round(y0 / GRID) * GRID, colW = 0;
       for (const id of col) {
@@ -1097,7 +1138,7 @@ function render({ model, el }) {
         y += Math.ceil((ht + ROW_GAP) / GRID) * GRID;
         colW = Math.max(colW, w);
       }
-      x += Math.ceil((colW + COL_GAP) / GRID) * GRID;
+      x += Math.ceil((colW + Math.max(COL_GAP, 2 * WIRE_CLEAR + 10 + (passing[ci] || 0) * WIRE_LANE)) / GRID) * GRID;
     }
     const byId = new Map(nodes.map((n) => [n.id, n]));
     commitMoves(moves.filter((m) => byId.get(m.id).x !== m.x || byId.get(m.id).y !== m.y));
@@ -1195,27 +1236,6 @@ function render({ model, el }) {
   }
 
   const edgeEls = new Map(); // edge id -> [path, hit], so a drag can update wires in place
-  // Pointing at a wire, or at a handle, lights up its wires from end to end, drawn on top.
-  const hovered = new Set();
-  function hoverWires(ids) {
-    for (const id of hovered) edgeEls.get(id)?.[0].classList.remove("ag-hot");
-    hovered.clear();
-    for (const id of ids) {
-      const els = edgeEls.get(id);
-      if (!els) continue;
-      hovered.add(id);
-      els[0].classList.add("ag-hot");
-      els[1].before(els[0]); // keep the hit area right after its path
-      edgeLayer.append(els[0], els[1]); // and draw lit wires on top
-    }
-  }
-  viewport.addEventListener("pointerover", (ev) => {
-    const hd = ev.target.closest?.(".ag-handle");
-    if (!hd || drag) return;
-    const { node, port, dir } = hd.dataset;
-    hoverWires(model.get("edges").filter((e) => dir === "out" ? e.source === node && e.source_port === port : e.target === node && e.target_port === port).map((e) => e.id));
-  });
-  viewport.addEventListener("pointerout", (ev) => { if (ev.target.closest?.(".ag-handle")) hoverWires([]); });
   // While a card is dragged or resized, the wires are re-routed around it once per frame.
   let rerouteQueued = false;
   function moveEdgesOf(id) {
@@ -1241,8 +1261,6 @@ function render({ model, el }) {
       const st = status[e.source]?.skipped ? "skipped" : status[e.source]?.state || "idle";
       const hit = s("path", { d, class: "ag-edge-hit" });
       const path = s("path", { d, class: `ag-edge ag-edge-${st}` + (selectedEdge === e.id ? " ag-selected" : "") });
-      hit.addEventListener("pointerenter", () => hoverWires([e.id]));
-      hit.addEventListener("pointerleave", () => hoverWires([]));
       hit.addEventListener("pointerdown", (ev) => { ev.stopPropagation(); selectedEdge = e.id; viewport.focus({ preventScroll: true }); drawEdges(); });
       hit.addEventListener("dblclick", (ev) => { ev.stopPropagation(); model.send({ type: "disconnect", target: e.target, target_port: e.target_port }); });
       const title = s("title"); title.textContent = `${e.source}.${e.source_port} → ${e.target}.${e.target_port} (double-click or Delete to remove)`;
@@ -1251,7 +1269,6 @@ function render({ model, el }) {
       edgeEls.set(e.id, [path, hit]);
     }
     if (selected.size) markSelection();
-    hoverWires([...hovered]);
     if (drag && drag.kind === "wire" && drag.to) {
       edgeLayer.append(s("path", { d: drag.reverse ? curve(drag.to, drag.from) : curve(drag.from, drag.to), class: "ag-edge ag-edge-temp" }));
     }

@@ -54,11 +54,11 @@ def test_wires_go_around_cards_and_spread_apart(tmp_path):
             assert p["x"] == q["x"] or p["y"] == q["y"], "legs are horizontal or vertical"
             for r in rects:
                 assert not crosses(p, q, r), f"{w['id']} passes behind a card"
-    # the two wires out of a share their first leg; the wire from f gets its own lane
+    # the two wires out of a leave it together, then every wire has its own lane
     assert routes["a-e"][1] == routes["a-d"][1]
     verticals = [(p["x"], min(p["y"], q["y"]), max(p["y"], q["y"]), wid)
                  for wid, pts in routes.items() for p, q in zip(pts, pts[1:]) if p["x"] == q["x"]]
     for x, lo, hi, wid in verticals:
         for x2, lo2, hi2, wid2 in verticals:
-            if wid < wid2 and routes[wid][0] != routes[wid2][0] and x == x2:
+            if wid < wid2 and x == x2:
                 assert hi <= lo2 or hi2 <= lo, f"{wid} and {wid2} overlap"
