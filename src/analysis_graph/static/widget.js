@@ -1195,7 +1195,7 @@ function render({ model, el }) {
   }
 
   const edgeEls = new Map(); // edge id -> [path, hit], so a drag can update wires in place
-  // Pointing at a wire, or at a handle, lights up its wires from end to end and fades the rest.
+  // Pointing at a wire, or at a handle, lights up its wires from end to end, drawn on top.
   const hovered = new Set();
   function hoverWires(ids) {
     for (const id of hovered) edgeEls.get(id)?.[0].classList.remove("ag-hot");
@@ -1208,7 +1208,6 @@ function render({ model, el }) {
       els[1].before(els[0]); // keep the hit area right after its path
       edgeLayer.append(els[0], els[1]); // and draw lit wires on top
     }
-    edgeSvg.classList.toggle("ag-hovering", hovered.size > 0);
   }
   viewport.addEventListener("pointerover", (ev) => {
     const hd = ev.target.closest?.(".ag-handle");
