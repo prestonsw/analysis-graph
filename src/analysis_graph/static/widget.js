@@ -102,6 +102,163 @@ function highlightPy(code) {
   return out + escHtml(code.slice(last));
 }
 
+// ------------------------------------------------------------ toolbar that fits its width
+// Like VS Code's toolbars: when the buttons don't fit, they show only their icons (hover for the
+// name), and if that is still too wide the least-used ones move into a "⋯" menu at the end.
+// Works on any child of the toolbar: a button's icon is the symbol before its first space, and
+// its data-keep says how long it stays in view. Re-checked when the toolbar is resized or any
+// control in it appears, disappears or changes its text.
+const KEEP_DEFAULT = 40;
+const ICON_LABEL = /^([^\p{L}\p{N}\s]+)\s+(\S[\s\S]*)$/u;
+
+function adaptToolbar(toolbar, root) {
+  const more = h("button", { class: "ag-btn ag-icon ag-more", title: "More actions", "aria-haspopup": "menu", "aria-expanded": "false" }, "⋯");
+  const menu = h("div", { class: "ag-menu ag-more-menu", role: "menu" });
+  toolbar.append(more);
+  root.append(menu);
+  let moved = []; // [element, placeholder] for non-buttons shown inside the open menu
+
+  const isSep = (el) => el.classList.contains("ag-sep");
+  const appHidden = (el) => el.hidden || el.style.display === "none";
+  const controls = () => [...toolbar.children].filter((el) => el !== more && !isSep(el));
+  const keepOf = (el) => { const n = Number(el.dataset.keep); return Number.isFinite(n) && el.dataset.keep !== "" ? n : KEEP_DEFAULT; };
+  const labelOf = (b) => b.dataset.label ?? b.textContent.trim();
+
+  // "▶ Run all" becomes <span class=ag-ic>▶</span><span class=ag-lbl> Run all</span>, so the
+  // label can be hidden. Done again whenever the app sets a button's text.
+  function split(btn) {
+    if (btn.querySelector(":scope > .ag-lbl")) return;
+    const text = btn.textContent;
+    const m = text.trim().match(ICON_LABEL);
+    btn.classList.toggle("ag-has-ic", !!m);
+    if (!m) { delete btn.dataset.label; return; }
+    btn.dataset.label = text.trim();
+    btn.replaceChildren(h("span", { class: "ag-ic" }, m[1]), h("span", { class: "ag-lbl" }, " " + m[2]));
+    btn.setAttribute("aria-label", text.trim());
+    if (!btn.title || btn.dataset.autoTitle) { btn.title = text.trim(); btn.dataset.autoTitle = "1"; }
+  }
+
+  function restoreMoved() {
+    for (const [el, ph] of moved) ph.replaceWith(el);
+    moved = [];
+  }
+
+  function buildMenu() {
+    restoreMoved();
+    const rows = [];
+    for (const el of controls()) {
+      if (!el.classList.contains("ag-overflowed") || appHidden(el)) continue;
+      if (el.tagName === "BUTTON") {
+        const label = el.dataset.label || [el.textContent.trim(), el.title].filter(Boolean).join("  ");
+        rows.push(h("button", { class: "ag-menu-item" + (el.classList.contains("ag-danger") ? " ag-danger-item" : ""), role: "menuitem", disabled: el.disabled, title: el.title || undefined,
+          onclick: (ev) => { ev.stopPropagation(); closeMenu(); el.click(); } }, label));
+      } else {
+        // A status or a control such as the Parallel picker moves into the menu while it is open.
+        const ph = document.createComment("");
+        el.replaceWith(ph);
+        moved.push([el, ph]);
+        rows.push(h("div", { class: "ag-menu-row" }, el));
+      }
+    }
+    menu.replaceChildren(...rows);
+  }
+
+  function openMenu() {
+    mo.disconnect();
+    buildMenu();
+    watch();
+    menu.classList.add("ag-show");
+    more.setAttribute("aria-expanded", "true");
+    const rr = root.getBoundingClientRect(), br = more.getBoundingClientRect();
+    menu.style.top = `${br.bottom - rr.top + 4}px`;
+    menu.style.left = `${Math.max(4, Math.min(br.right - rr.left - menu.offsetWidth, rr.width - menu.offsetWidth - 4))}px`;
+    menu.querySelector(".ag-menu-item:not(:disabled)")?.focus({ preventScroll: true });
+  }
+  function closeMenu() {
+    if (!menu.classList.contains("ag-show")) return;
+    menu.classList.remove("ag-show");
+    more.setAttribute("aria-expanded", "false");
+    mo.disconnect();
+    restoreMoved();
+    watch();
+  }
+  more.addEventListener("click", (e) => { e.stopPropagation(); menu.classList.contains("ag-show") ? closeMenu() : openMenu(); });
+  const onDown = (e) => { if (!menu.contains(e.target) && !more.contains(e.target)) closeMenu(); };
+  const onKey = (e) => { if (e.key === "Escape" && menu.classList.contains("ag-show")) { e.stopPropagation(); closeMenu(); more.focus({ preventScroll: true }); } };
+  document.addEventListener("pointerdown", onDown, true);
+  document.addEventListener("keydown", onKey, true);
+
+  // A separator shows only with something visible on both sides of it.
+  function tidySeps() {
+    let seenBefore = false, pending = null;
+    for (const el of toolbar.children) {
+      if (el === more) continue;
+      if (isSep(el)) {
+        el.classList.add("ag-sep-hidden");
+        if (seenBefore) pending = el;
+        seenBefore = false;
+        continue;
+      }
+      if (appHidden(el) || el.classList.contains("ag-overflowed")) continue;
+      if (pending) { pending.classList.remove("ag-sep-hidden"); pending = null; }
+      seenBefore = true;
+    }
+  }
+
+  function fit() {
+    if (!toolbar.isConnected || toolbar.clientWidth === 0) return;
+    const wasOpen = menu.classList.contains("ag-show");
+    mo.disconnect();
+    restoreMoved();
+    const all = controls();
+    for (const el of all) { if (el.tagName === "BUTTON") split(el); el.classList.remove("ag-overflowed"); }
+    toolbar.classList.remove("ag-compact");
+    more.style.display = "none";
+    tidySeps();
+    const tooWide = () => toolbar.scrollWidth > toolbar.clientWidth + 1;
+    if (tooWide()) {
+      toolbar.classList.add("ag-compact");
+      if (tooWide()) {
+        more.style.display = "";
+        const order = new Map(all.map((el, i) => [el, i]));
+        const candidates = all.filter((el) => !appHidden(el) && keepOf(el) < 100)
+          .sort((a, b) => keepOf(a) - keepOf(b) || order.get(b) - order.get(a));
+        for (const el of candidates) {
+          if (!tooWide()) break;
+          el.classList.add("ag-overflowed");
+          tidySeps();
+        }
+      }
+    }
+    if (more.style.display === "none") { if (wasOpen) { menu.classList.remove("ag-show"); more.setAttribute("aria-expanded", "false"); } }
+    else if (wasOpen) buildMenu();
+    watch();
+  }
+
+  let queued = false;
+  const queueFit = () => {
+    if (queued) return;
+    queued = true;
+    requestAnimationFrame(() => { queued = false; fit(); });
+  };
+  const mo = new MutationObserver(queueFit);
+  function watch() {
+    mo.takeRecords();
+    mo.observe(toolbar, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ["style", "hidden", "disabled", "class"] });
+  }
+  const ro = new ResizeObserver(queueFit);
+  ro.observe(toolbar);
+  if (document.fonts?.ready) document.fonts.ready.then(queueFit);
+  fit();
+  watch();
+
+  return () => {
+    mo.disconnect(); ro.disconnect();
+    document.removeEventListener("pointerdown", onDown, true);
+    document.removeEventListener("keydown", onKey, true);
+  };
+}
+
 function render({ model, el }) {
   const view = { x: 40, y: 40, z: 1 };
   const nodeEls = new Map(); // id -> { el, sig }
@@ -138,7 +295,7 @@ function render({ model, el }) {
   const clearBtn = h("button", { class: "ag-btn", title: "Clear every card's results (Ctrl/⌘+Z brings them back)", onclick: () => askClearAll() }, "⌫ Clear all");
   const clearYes = h("button", { class: "ag-btn ag-danger", onclick: () => { hideClearAsk(); model.send({ type: "clear_results" }); viewport.focus({ preventScroll: true }); } }, "Clear all results");
   const clearNo = h("button", { class: "ag-btn", onclick: () => hideClearAsk() }, "Cancel");
-  const clearAsk = h("span", { class: "ag-confirm" }, "Clear every card's results?", clearYes, clearNo);
+  const clearAsk = h("span", { class: "ag-confirm" }, h("span", { class: "ag-lbl" }, "Clear every card's results?"), clearYes, clearNo);
   let clearAskTimer = null;
   function askClearAll() {
     clearBtn.style.display = "none"; clearAsk.style.display = "";
@@ -167,7 +324,16 @@ function render({ model, el }) {
   const workersSel = h("select", { class: "ag-select", title: "How many steps can run at the same time. Steps that don't depend on each other run side by side." });
   workersSel.addEventListener("change", () => { model.set("max_workers", Number(workersSel.value)); model.save_changes(); });
   const workersBox = h("label", { class: "ag-workers" }, "Parallel ", workersSel);
-  const toolbar = h("div", { class: "ag-toolbar" }, runAllBtn, stopBtn, forceBtn, refreshBtn, clearBtn, clearAsk, workersBox, unskipBtn, h("span", { class: "ag-sep" }), zoomOut, zoomIn, fitBtn, tidyBtn, sizesBtn, outputsBtn, h("span", { class: "ag-sep" }), pathLabel, saveState, saveBtn, notice);
+  const zoomGroup = h("span", { class: "ag-zoom" }, zoomOut, zoomIn); // they leave the toolbar together
+  const toolbar = h("div", { class: "ag-toolbar" }, runAllBtn, stopBtn, forceBtn, refreshBtn, clearBtn, clearAsk, workersBox, unskipBtn, h("span", { class: "ag-sep" }), zoomGroup, fitBtn, tidyBtn, sizesBtn, outputsBtn, h("span", { class: "ag-sep" }), pathLabel, saveState, saveBtn);
+  // When the toolbar is too narrow, buttons first drop to their icons, then the least-used move
+  // into a "⋯" menu (see adaptToolbar). Higher keeps a control in view longer; anything without
+  // a priority (a new button) gets KEEP_DEFAULT. 100 means it never leaves the toolbar.
+  const keep = (el, n) => { el.dataset.keep = String(n); };
+  keep(runAllBtn, 100); keep(stopBtn, 100); keep(clearAsk, 100);
+  keep(saveState, 90); keep(saveBtn, 85); keep(unskipBtn, 80);
+  keep(forceBtn, 60); keep(fitBtn, 55); keep(tidyBtn, 45); keep(zoomGroup, 44);
+  keep(outputsBtn, 40); keep(clearBtn, 35); keep(workersBox, 30); keep(refreshBtn, 25); keep(pathLabel, 20); keep(sizesBtn, 10);
 
   const fileFilter = h("input", { class: "ag-filter", placeholder: "Filter files…", oninput: () => renderFiles() });
   const fileList = h("div", { class: "ag-files" });
@@ -241,10 +407,11 @@ function render({ model, el }) {
     codeGrip.addEventListener("pointerup", up);
   });
   codeGrip.addEventListener("dblclick", () => { setPanelWidth(0); try { localStorage.removeItem(PANEL_KEY); } catch {} });
-  const body = h("div", { class: "ag-body" }, sidebar, viewport, codePanel);
+  const body = h("div", { class: "ag-body" }, sidebar, viewport, codePanel, notice);
   try { if (localStorage.getItem(SIDE_KEY) === "1") setSidebar(true, false); } catch {}
   const root = h("div", { class: "ag-root" }, toolbar, body);
   el.append(root);
+  const stopAdapting = adaptToolbar(toolbar, root);
 
   // ------------------------------------------------------------ view
   function applyView() {
@@ -1746,6 +1913,7 @@ function render({ model, el }) {
     window.removeEventListener("pointerup", onUp);
     ro.disconnect();
     io.disconnect();
+    stopAdapting();
   };
 }
 
