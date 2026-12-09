@@ -51,7 +51,7 @@ const WIRE_CLEAR = 14; // how far a wire stays from a card
 const WIRE_STUB = 22; // straight run out of an output and into an input
 const WIRE_BEND = 36; // a bend costs as much as this much extra length
 const WIRE_LANE = 7; // space between wires sharing a gap
-const WIRE_RADIUS = { straight: 8, curvy: 60 }; // corner rounding for each wire style
+const WIRE_RADIUS = 60; // corners are rounded as wide as the legs allow, up to this
 
 // rects: [{x, y, w, h}] card boxes. wires: [{id, key, a: {x, y}, b: {x, y}}], a the output
 // handle and b the input handle; wires with the same key (same output) may share legs.
@@ -297,15 +297,13 @@ function laneOrder(group) {
   return idx.sort((a, b) => cost[a][b] - cost[b][a]);
 }
 
-// An SVG path through the points with rounded corners: tight for straight wires, as wide as
-// the legs allow for curvy ones.
-function roundedPath(pts, style = "straight") {
-  const R = WIRE_RADIUS[style] ?? WIRE_RADIUS.straight;
+// An SVG path through the points with rounded corners, as wide as the legs allow.
+function roundedPath(pts) {
   let d = `M ${pts[0].x} ${pts[0].y}`;
   for (let i = 1; i < pts.length - 1; i++) {
     const p = pts[i - 1], q = pts[i], n = pts[i + 1];
     const l1 = Math.hypot(q.x - p.x, q.y - p.y), l2 = Math.hypot(n.x - q.x, n.y - q.y);
-    const r = Math.min(R, l1 / 2, l2 / 2);
+    const r = Math.min(WIRE_RADIUS, l1 / 2, l2 / 2);
     if (r < 0.5) { d += ` L ${q.x} ${q.y}`; continue; }
     const ax = q.x + ((p.x - q.x) / l1) * r, ay = q.y + ((p.y - q.y) / l1) * r;
     const bx = q.x + ((n.x - q.x) / l2) * r, by = q.y + ((n.y - q.y) / l2) * r;
@@ -427,15 +425,15 @@ function render({ model, el }) {
   const sizesBtn = h("button", { class: "ag-btn", title: "Put every card you resized back to its default size (Ctrl/⌘+Z undoes)", onclick: () => resetSizes() }, "⤡ Reset sizes");
   const tidyBtn = h("button", { class: "ag-btn", title: "Line the cards up in columns, in the order data flows (Ctrl/⌘+Z undoes)", onclick: () => autoLayout() }, "⊞ Tidy up");
   const outputsBtn = h("button", { class: "ag-btn", onclick: () => toggleAllOutputs() }, "▾ Expand outputs");
-  // Wires are drawn straight (grid lines with small rounded corners) or curvy (wide sweeping
-  // curves). Both take the same route around the cards. Remembered per browser.
+  // Wires are straight (routed along the grid around the cards, with rounded corners) or curvy
+  // (the classic S-curve straight from output to input). Remembered per browser.
   const WIRE_KEY = "analysis-graph:wire-style";
   let wireStyle = "straight";
   try { if (localStorage.getItem(WIRE_KEY) === "curvy") wireStyle = "curvy"; } catch {}
   const wiresBtn = h("button", { class: "ag-btn ag-wires-btn", onclick: () => setWireStyle(wireStyle === "curvy" ? "straight" : "curvy") });
   function renderWiresButton() {
     wiresBtn.textContent = wireStyle === "curvy" ? "∿ Curvy wires" : "⌐ Straight wires";
-    wiresBtn.title = wireStyle === "curvy" ? "Wires are curvy. Click for straight wires along the grid." : "Wires are straight, along the grid. Click for curvy wires.";
+    wiresBtn.title = wireStyle === "curvy" ? "Wires are curvy S-curves. Click for straight wires that go around the cards." : "Wires go around the cards along the grid. Click for curvy S-curves.";
   }
   function setWireStyle(style) {
     wireStyle = style;
@@ -1159,6 +1157,14 @@ function render({ model, el }) {
   let lastRoutes = null;
   let lastFull = { sig: "", routes: null }; // the last full routing, reused while nothing moved
   function wirePaths(moving = null) {
+    if (wireStyle === "curvy") {
+      const m = new Map();
+      for (const e of model.get("edges")) {
+        const a = handlePos(e.source, e.source_port, "out"), b = handlePos(e.target, e.target_port, "in");
+        if (a && b) m.set(e.id, curve(a, b));
+      }
+      return m;
+    }
     const rects = [];
     let box = null;
     for (const [id, { el }] of nodeEls) {
@@ -1174,7 +1180,7 @@ function render({ model, el }) {
     }
     // Runs and clicks redraw the wires often; route again only when a card or handle moved.
     const sig = moving ? "" : JSON.stringify([rects, wires]);
-    const paths = (routes) => new Map(wires.map((w) => [w.id, routes.has(w.id) ? roundedPath(routes.get(w.id), wireStyle) : curve(w.a, w.b)]));
+    const paths = (routes) => new Map(wires.map((w) => [w.id, routes.has(w.id) ? roundedPath(routes.get(w.id)) : curve(w.a, w.b)]));
     if (sig && sig === lastFull.sig) return paths(lastFull.routes);
     let keep = null;
     if (moving && box && lastRoutes) {
