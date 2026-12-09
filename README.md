@@ -175,7 +175,8 @@ The sidebar lists the `.py` files in the folder that holds the graph file.
   the same output share one trunk, and wires from different outputs that run through the same
   gap sit side by side in their own lanes. **⌐ Straight wires / ∿ Curvy wires** switches
   between these routed wires and the classic S-curves drawn straight from output to input.
-  The choice is remembered.
+  The choice is remembered. Point at a wire, or at a handle, to light up its wires end to
+  end while the rest fade.
 * **SQL behind a runner:** when a step is a generic runner whose input names a `.sql` file
   (say `sql_path='sql/rollup.sql'`), or its code mentions one, the card lists that file
   (several files are fine). Double-click the card or click the file to open it, with tabs

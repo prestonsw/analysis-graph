@@ -1195,6 +1195,28 @@ function render({ model, el }) {
   }
 
   const edgeEls = new Map(); // edge id -> [path, hit], so a drag can update wires in place
+  // Pointing at a wire, or at a handle, lights up its wires from end to end and fades the rest.
+  const hovered = new Set();
+  function hoverWires(ids) {
+    for (const id of hovered) edgeEls.get(id)?.[0].classList.remove("ag-hot");
+    hovered.clear();
+    for (const id of ids) {
+      const els = edgeEls.get(id);
+      if (!els) continue;
+      hovered.add(id);
+      els[0].classList.add("ag-hot");
+      els[1].before(els[0]); // keep the hit area right after its path
+      edgeLayer.append(els[0], els[1]); // and draw lit wires on top
+    }
+    edgeSvg.classList.toggle("ag-hovering", hovered.size > 0);
+  }
+  viewport.addEventListener("pointerover", (ev) => {
+    const hd = ev.target.closest?.(".ag-handle");
+    if (!hd || drag) return;
+    const { node, port, dir } = hd.dataset;
+    hoverWires(model.get("edges").filter((e) => dir === "out" ? e.source === node && e.source_port === port : e.target === node && e.target_port === port).map((e) => e.id));
+  });
+  viewport.addEventListener("pointerout", (ev) => { if (ev.target.closest?.(".ag-handle")) hoverWires([]); });
   // While a card is dragged or resized, the wires are re-routed around it once per frame.
   let rerouteQueued = false;
   function moveEdgesOf(id) {
@@ -1220,6 +1242,8 @@ function render({ model, el }) {
       const st = status[e.source]?.skipped ? "skipped" : status[e.source]?.state || "idle";
       const hit = s("path", { d, class: "ag-edge-hit" });
       const path = s("path", { d, class: `ag-edge ag-edge-${st}` + (selectedEdge === e.id ? " ag-selected" : "") });
+      hit.addEventListener("pointerenter", () => hoverWires([e.id]));
+      hit.addEventListener("pointerleave", () => hoverWires([]));
       hit.addEventListener("pointerdown", (ev) => { ev.stopPropagation(); selectedEdge = e.id; viewport.focus({ preventScroll: true }); drawEdges(); });
       hit.addEventListener("dblclick", (ev) => { ev.stopPropagation(); model.send({ type: "disconnect", target: e.target, target_port: e.target_port }); });
       const title = s("title"); title.textContent = `${e.source}.${e.source_port} → ${e.target}.${e.target_port} (double-click or Delete to remove)`;
@@ -1228,6 +1252,7 @@ function render({ model, el }) {
       edgeEls.set(e.id, [path, hit]);
     }
     if (selected.size) markSelection();
+    hoverWires([...hovered]);
     if (drag && drag.kind === "wire" && drag.to) {
       edgeLayer.append(s("path", { d: drag.reverse ? curve(drag.to, drag.from) : curve(drag.from, drag.to), class: "ag-edge ag-edge-temp" }));
     }

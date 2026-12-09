@@ -467,6 +467,8 @@ body.vscode-dark .ag-code.ag-editing { --ag-code-bg: #10171e; }
 .ag-node.ag-unrelated { opacity: 0.32; filter: grayscale(1); transition: opacity 0.12s, filter 0.12s; }
 .ag-node.ag-unrelated:hover { opacity: 0.7; }
 .ag-edge.ag-edge-unrelated { opacity: 0.2; }
+.ag-edges.ag-hovering .ag-edge:not(.ag-hot) { opacity: 0.15; }
+.ag-edge.ag-hot { stroke-width: 4; opacity: 1; filter: drop-shadow(0 0 2px var(--ag-panel)); }
 /* the selected card itself glows green */
 .ag-root { --ag-sel: #22a65a; }
 .ag-node.ag-selected { border-color: var(--ag-sel); box-shadow: 0 0 0 3px rgba(34, 166, 90, 0.3), 0 0 20px rgba(34, 166, 90, 0.5); }
