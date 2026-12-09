@@ -171,6 +171,11 @@ The sidebar lists the `.py` files in the folder that holds the graph file.
   cards up in columns by data flow; **Collapse / Expand outputs** opens or closes every
   card's outputs at once. **⤡ Reset sizes** (shown once any card has been resized) puts
   every card back to its default size, like double-clicking each corner; Ctrl/⌘+Z undoes it.
+* **Wires:** wires find their way around cards instead of passing behind them. Wires from
+  the same output share one trunk, and wires from different outputs that run through the same
+  gap sit side by side in their own lanes. **⌐ Straight wires / ∿ Curvy wires** switches
+  between grid-style lines with small rounded corners and wide sweeping curves; both take the
+  same route. The choice is remembered.
 * **SQL behind a runner:** when a step is a generic runner whose input names a `.sql` file
   (say `sql_path='sql/rollup.sql'`), or its code mentions one, the card lists that file
   (several files are fine). Double-click the card or click the file to open it, with tabs
