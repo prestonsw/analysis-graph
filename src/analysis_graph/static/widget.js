@@ -1,5 +1,6 @@
 // analysis-graph canvas: a graph-paper board of Python-file nodes.
-// Plain ES module for anywidget; no build step.
+// Plain ES module for anywidget; no build step. The code editor (CodeMirror) is prebuilt into
+// codemirror.js, which sets globalThis.__agCM before this file runs (see editor/index.js).
 
 const GRID = 20; // minor grid spacing in world units; nodes snap to it
 const MAJOR = 5; // a major line every 5 minor lines
@@ -188,8 +189,8 @@ function render({ model, el }) {
     fileFilter,
     fileList,
     h("div", { class: "ag-hint" }, inVSCode()
-      ? "Drag a file onto the grid. To drop .py files from VS Code's Explorer or your computer, hold Shift as you drop. Drag from an output ● to an input ● to connect. Click a card to select it (Shift-click for more): it glows green, what feeds it glows purple, what uses it orange, the rest fades to grey. Double-click a card to read its code. S skips selected cards in runs. Ctrl/⌘+Z undoes."
-      : "Drag a file onto the grid, or drop .py files from your computer. Drag from an output ● to an input ● to connect. Click a card to select it (Shift-click for more): it glows green, what feeds it glows purple, what uses it orange, the rest fades to grey. Double-click a card to read its code. S skips selected cards in runs. Ctrl/⌘+Z undoes."));
+      ? "Drag a file onto the grid. To drop .py files from VS Code's Explorer or your computer, hold Shift as you drop. Drag from an output ● to an input ● to connect. Click a card to select it (Shift-click for more): it glows green, what feeds it glows purple, what uses it orange, the rest fades to grey. Double-click a card to edit its code. S skips selected cards in runs. Ctrl/⌘+Z undoes."
+      : "Drag a file onto the grid, or drop .py files from your computer. Drag from an output ● to an input ● to connect. Click a card to select it (Shift-click for more): it glows green, what feeds it glows purple, what uses it orange, the rest fades to grey. Double-click a card to edit its code. S skips selected cards in runs. Ctrl/⌘+Z undoes."));
 
   // Edges live in a full-size SVG behind the nodes, drawn in world coordinates through a
   // transformed <g>. (A tiny overflow:visible SVG inside the transformed world gets clipped
@@ -208,8 +209,8 @@ function render({ model, el }) {
   const codeTabs = h("div", { class: "ag-code-tabs" }); // the card's .py and the files it links to
   const copyBtn = h("button", { class: "ag-btn", title: "Copy the code", onclick: () => copyCode() }, "Copy");
   const editBtn = h("button", { class: "ag-btn", title: "Edit this file", onclick: () => startEdit() }, "✎ Edit");
-  const saveCodeBtn = h("button", { class: "ag-btn ag-primary", style: "display:none", title: "Save to the .py file (Ctrl/⌘+S)", onclick: () => saveEdit() }, "Save");
-  const cancelBtn = h("button", { class: "ag-btn", style: "display:none", title: "Discard your changes", onclick: () => cancelEdit() }, "Cancel");
+  const saveCodeBtn = h("button", { class: "ag-btn ag-primary", style: "display:none", title: "Save the file (Ctrl/⌘+S). Cards that use it will need to run again.", onclick: () => saveEdit() }, "Save");
+  const cancelBtn = h("button", { class: "ag-btn", style: "display:none", title: globalThis.__agCM ? "Discard your changes and go back to the file on disk (Ctrl/⌘+Z undoes this)" : "Discard your changes", onclick: () => cancelEdit() }, globalThis.__agCM ? "Revert" : "Cancel");
   const reloadCodeBtn = h("button", { class: "ag-btn", title: "Re-read this file from disk", onclick: () => viewing && requestSource(viewing) }, "↻");
   const codePanel = h("div", { class: "ag-code", "aria-hidden": "true" },
     h("div", { class: "ag-code-head" },
@@ -1219,6 +1220,13 @@ function render({ model, el }) {
 
   function showSource(msg) {
     if (!viewing || viewing.port || (viewing.id ? viewing.id !== msg.id : viewing.file !== msg.file)) return;
+    if (CM) {
+      lastCode = msg.code;
+      codeTitle.textContent = msg.label || msg.file.split("/").pop();
+      codeFile.title = msg.path;
+      showInEditor(msg.code);
+      return;
+    }
     if (editing) { // a reload while editing: keep the user's text, but note what is on disk now
       if (msg.code !== editBase) { editBase = msg.code; flash("The file changed on disk. Saving will overwrite it.", "error"); }
       return;
@@ -1271,29 +1279,75 @@ function render({ model, el }) {
   }
 
   // ------------------------------------------------------------ code editing
-  // A transparent <textarea> over a highlighted <pre>: native caret, selection, undo and
-  // IME, with colours from a small Python highlighter that runs as you type.
+  // With codemirror.js loaded (the usual case) a file opens straight into a full editor:
+  // multi-cursor, find and replace, autocomplete, bracket matching, folding, Ctrl/⌘+S.
+  // Without it, "Edit" swaps the read-only view for a transparent <textarea> over a
+  // highlighted <pre>, with colours from a small highlighter that runs as you type.
+  const CM = globalThis.__agCM;
   let editing = false;
   let editBase = "";      // the file's text when editing started (for conflict checks)
   let discardArmed = false;
-  let editor = null;      // { ta, pre, gutter }
+  let editor = null;      // { getText, cm } with CodeMirror, else { ta, pre, gutter, getText }
 
   function setEditing(on) {
     editing = on;
     discardArmed = false;
-    codePanel.classList.toggle("ag-editing", on);
-    saveCodeBtn.style.display = cancelBtn.style.display = on ? "" : "none";
-    editBtn.style.display = on || viewing?.port ? "none" : "";
-    reloadCodeBtn.style.display = on ? "none" : "";
+    if (!on && editor?.cm) { editor.cm.destroy(); editor = null; }
+    codePanel.classList.toggle("ag-editing", on && !CM);
+    codePanel.classList.toggle("ag-cm-open", on && !!CM);
+    saveCodeBtn.style.display = on ? "" : "none";
+    if (!CM) cancelBtn.style.display = on ? "" : "none";
+    editBtn.style.display = on || viewing?.port || CM ? "none" : "";
+    reloadCodeBtn.style.display = on && !CM ? "none" : "";
     markDirty();
   }
 
-  function isDirty() { return editing && editor && editor.ta.value !== editBase; }
+  function isDirty() { return editing && editor && editor.getText() !== editBase; }
 
   function markDirty() {
     const dirty = isDirty();
     codePanel.classList.toggle("ag-dirty", dirty);
     saveCodeBtn.disabled = !dirty;
+    if (CM) cancelBtn.style.display = editing && dirty ? "" : "none";
+  }
+
+  const viewingFile = () => viewing.file || model.get("nodes").find((m) => m.id === viewing.id)?.file || "";
+  function showFileLine(text) {
+    const n = text.split("\n").length;
+    codeFile.textContent = `${viewingFile()} · ${n} line${n === 1 ? "" : "s"}${isDirty() ? " · unsaved" : ""}`;
+  }
+
+  // CodeMirror: open the file ready to edit. Later copies from disk (↻, another editor, a
+  // save) replace the text when there are no unsaved edits, and only warn when there are.
+  function showInEditor(code) {
+    if (editing && editor?.cm) {
+      if (code !== editBase) {
+        if (isDirty()) flash(`${viewingFile().split("/").pop()} changed on disk. Saving will overwrite it; Revert loads the new copy.`, "error");
+        else editor.cm.setText(code);
+        editBase = code;
+      }
+      markDirty(); showFileLine(editor.getText());
+      return;
+    }
+    editBase = code;
+    const box = h("div", { class: "ag-cm" });
+    // keep notebook shortcuts (and canvas keys) away from the editor; Esc is handled inside
+    for (const ev of ["keydown", "keyup", "keypress"]) box.addEventListener(ev, (e) => e.stopPropagation());
+    codeBody.replaceChildren(box);
+    const cm = CM.createEditor({
+      parent: box, doc: code, language: CM.languageFor(viewing.id ? ".py" : viewing.file),
+      onChange: (text) => { markDirty(); showFileLine(text); },
+      onSave: () => saveEdit(),
+      onEscape: () => { closeCode(); return true; },
+    });
+    editor = { cm, getText: cm.getText };
+    setEditing(true);
+    showFileLine(code);
+  }
+
+  // Pick up edits made outside the canvas when the editor has none of its own.
+  function resyncEditor() {
+    if (CM && editing && viewing && !viewing.port && !isDirty() && codePanel.classList.contains("ag-open")) requestSource(viewing);
   }
 
   // Returns true when it is fine to leave the editor. Unsaved changes need a second try.
@@ -1308,12 +1362,13 @@ function render({ model, el }) {
 
   function startEdit() {
     if (!viewing || viewing.port) return;
+    if (CM) { showInEditor(lastCode); editor?.cm.focus(); return; }
     editBase = lastCode;
     const ta = h("textarea", { class: "ag-edit-input", spellcheck: "false", autocapitalize: "off", autocomplete: "off", wrap: "off", "aria-label": "Python code" });
     ta.value = lastCode;
     const pre = h("pre", { class: "ag-code-text ag-edit-hl", "aria-hidden": "true" });
     const gutter = h("div", { class: "ag-code-gutter" });
-    editor = { ta, pre, gutter };
+    editor = { ta, pre, gutter, getText: () => ta.value };
     const stack = h("div", { class: "ag-edit-stack" }, pre, ta);
     codeBody.replaceChildren(h("div", { class: "ag-code-grid ag-edit-grid" }, gutter, stack));
     ta.addEventListener("input", () => { paintEditor(); markDirty(); });
@@ -1333,7 +1388,7 @@ function render({ model, el }) {
     const n = text.split("\n").length;
     if (gutter.childElementCount !== n) gutter.replaceChildren(...Array.from({ length: n }, (_, i) => h("div", {}, String(i + 1))));
     pre.innerHTML = highlightFor(viewing.id ? ".py" : viewing.file, text) + "\n"; // trailing newline keeps the last empty line's height
-    codeFile.textContent = `${viewing.file || model.get("nodes").find((m) => m.id === viewing.id)?.file || ""} · ${n} line${n === 1 ? "" : "s"}${isDirty() ? " · unsaved" : ""}`;
+    showFileLine(text);
   }
 
   function onEditKey(e) {
@@ -1402,12 +1457,18 @@ function render({ model, el }) {
 
   function saveEdit() {
     if (!isDirty()) return;
-    const code = editor.ta.value;
+    const code = editor.getText();
     flash("Saving…");
     model.send({ type: "save_source", ...(viewing.id ? { id: viewing.id } : { file: viewing.file }), code, base: editBase });
   }
 
   function cancelEdit() {
+    if (CM && editor?.cm) { // Revert: back to the file on disk (Ctrl/⌘+Z brings the edits back)
+      editor.cm.setText(editBase);
+      markDirty(); showFileLine(editBase);
+      requestSource(viewing);
+      return;
+    }
     if (!leaveEdit()) return;
     setEditing(false);
     editor = null;
@@ -1417,7 +1478,8 @@ function render({ model, el }) {
   // After a save the server sends the file back; leave edit mode only if it matches what we saved.
   function onSourceSaved(msg) {
     if (!editing || !editor) return false;
-    if (msg.code !== editor.ta.value) return false;
+    if (msg.code !== editor.getText()) return false;
+    if (CM) { editBase = msg.code; markDirty(); return true; } // stay in the editor
     setEditing(false);
     editor = null;
     return true;
@@ -1425,7 +1487,7 @@ function render({ model, el }) {
 
   async function copyCode() {
     if (viewing?.table) return copyTable(viewing);
-    const text = editing && editor ? editor.ta.value : lastCode;
+    const text = editing && editor ? editor.getText() : lastCode;
     try { await navigator.clipboard.writeText(text); flash("Code copied"); }
     catch { flash("Copy failed: select the code and copy it instead", "error"); }
   }
@@ -1434,12 +1496,14 @@ function render({ model, el }) {
   // document and accept keys aimed at this widget or at the cell that holds it.
   const onEsc = (e) => {
     if (e.key !== "Escape" || !viewing || e.target.closest?.("input, textarea") || menu.classList.contains("ag-show")) return;
-    if (editing) return;
+    if (editing && !CM) return;
+    if (e.target.closest?.(".cm-editor")) return; // the editor handles Esc itself (search, completion, then close)
     if (!(root.contains(e.target) || e.target.contains?.(root))) return;
     e.stopPropagation(); e.preventDefault();
     closeCode();
   };
   document.addEventListener("keydown", onEsc, true);
+  window.addEventListener("focus", resyncEditor);
 
   const onCustom = (msg) => {
     if (msg?.type === "status") {
@@ -1709,8 +1773,8 @@ function render({ model, el }) {
   const handlers = {
     "change:nodes": () => {
       renderNodes(); renderFiles();
-      if (viewingCard() && !model.get("nodes").some((n) => n.id === viewingCard())) closeCode(); // node removed
-      else renderTabs();
+      if (viewingCard() && !model.get("nodes").some((n) => n.id === viewingCard())) { discardArmed = true; closeCode(); } // node removed
+      else { renderTabs(); resyncEditor(); }
     },
     "change:edges": () => renderNodes(),
     "change:status": () => { status = model.get("status") || {}; renderNodes(); refreshViewedImage(); },
@@ -1740,6 +1804,8 @@ function render({ model, el }) {
     for (const [ev, fn] of Object.entries(handlers)) model.off(ev, fn);
     model.off("msg:custom", onCustom);
     document.removeEventListener("keydown", onEsc, true);
+    window.removeEventListener("focus", resyncEditor);
+    if (editor?.cm) editor.cm.destroy();
     document.removeEventListener("pointerdown", onDocDown, true);
     document.removeEventListener("keydown", onMenuKey, true);
     window.removeEventListener("pointermove", onMove);

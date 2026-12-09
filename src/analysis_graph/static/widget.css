@@ -524,3 +524,35 @@ body.vscode-dark .ag-code.ag-editing { --ag-code-bg: #10171e; }
 /* ------------------------------------------------------------ clearing results */
 .ag-confirm { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--ag-err); font-weight: 600; }
 .ag-root .ag-btn.ag-danger { background: var(--ag-err); border-color: var(--ag-err); color: #fff; }
+
+/* ------------------------------------------------------------ CodeMirror editor */
+/* Layout and widgets are themed in editor/index.js from these variables; token colours are here. */
+.ag-code { --ag-cm-selection: rgba(31, 122, 140, 0.22); --ag-cm-match: rgba(208, 138, 18, 0.18); }
+.ag-code.ag-cm-open .ag-code-body { overflow: hidden; }
+.ag-cm { height: 100%; }
+.ag-cm .cm-editor { height: 100%; }
+.ag-cm .tok-keyword, .ag-cm .tok-operatorKeyword { color: #8a3ab9; font-weight: 600; }
+.ag-cm .tok-definition.tok-variableName, .ag-cm .tok-function { color: #1f6fb2; }
+.ag-cm .tok-className, .ag-cm .tok-typeName { color: #b5651d; }
+.ag-cm .tok-meta { color: #b5651d; }
+.ag-cm .tok-variableName2, .ag-cm .tok-namespace, .ag-cm .tok-atom, .ag-cm .tok-bool { color: #0f7b8a; }
+.ag-cm .tok-string, .ag-cm .tok-string2 { color: #2e7d32; }
+.ag-cm .tok-comment { color: #7d8b96; font-style: italic; }
+.ag-cm .tok-number { color: #c0392b; }
+.ag-cm .tok-propertyName { color: #36556b; }
+.ag-cm .tok-invalid { color: var(--ag-err); }
+body[data-jp-theme-light="false"] .ag-code,
+body.vscode-dark .ag-code,
+body.vscode-high-contrast .ag-code { --ag-cm-selection: rgba(79, 179, 200, 0.3); --ag-cm-match: rgba(255, 203, 107, 0.16); }
+body[data-jp-theme-light="false"] .ag-cm .tok-keyword, body[data-jp-theme-light="false"] .ag-cm .tok-operatorKeyword,
+body.vscode-dark .ag-cm .tok-keyword, body.vscode-dark .ag-cm .tok-operatorKeyword { color: #c792ea; }
+body[data-jp-theme-light="false"] .ag-cm .tok-definition.tok-variableName, body[data-jp-theme-light="false"] .ag-cm .tok-function,
+body.vscode-dark .ag-cm .tok-definition.tok-variableName, body.vscode-dark .ag-cm .tok-function { color: #82aaff; }
+body[data-jp-theme-light="false"] .ag-cm .tok-className, body[data-jp-theme-light="false"] .ag-cm .tok-typeName, body[data-jp-theme-light="false"] .ag-cm .tok-meta,
+body.vscode-dark .ag-cm .tok-className, body.vscode-dark .ag-cm .tok-typeName, body.vscode-dark .ag-cm .tok-meta { color: #ffcb6b; }
+body[data-jp-theme-light="false"] .ag-cm .tok-variableName2, body[data-jp-theme-light="false"] .ag-cm .tok-namespace, body[data-jp-theme-light="false"] .ag-cm .tok-atom, body[data-jp-theme-light="false"] .ag-cm .tok-bool,
+body.vscode-dark .ag-cm .tok-variableName2, body.vscode-dark .ag-cm .tok-namespace, body.vscode-dark .ag-cm .tok-atom, body.vscode-dark .ag-cm .tok-bool { color: #5fd4e0; }
+body[data-jp-theme-light="false"] .ag-cm .tok-string, body[data-jp-theme-light="false"] .ag-cm .tok-string2,
+body.vscode-dark .ag-cm .tok-string, body.vscode-dark .ag-cm .tok-string2 { color: #a5d6a7; }
+body[data-jp-theme-light="false"] .ag-cm .tok-number, body.vscode-dark .ag-cm .tok-number { color: #f78c6c; }
+body[data-jp-theme-light="false"] .ag-cm .tok-propertyName, body.vscode-dark .ag-cm .tok-propertyName { color: #b8c7d3; }

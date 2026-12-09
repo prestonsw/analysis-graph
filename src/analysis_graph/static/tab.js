@@ -74,6 +74,8 @@ let retry = 0;
 let everConnected = false;
 
 async function connect() {
+  // The code editor first (it sets globalThis.__agCM); widget.js falls back to a plain one without it.
+  if (!widget) await import("./codemirror.js").catch((err) => console.warn("analysis-graph: code editor not loaded", err));
   widget ||= (await import("./widget.js")).default;
   const url = new URL(`ws?token=${encodeURIComponent(token)}`, location.href);
   url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
