@@ -128,13 +128,18 @@ The sidebar lists the `.py` files in the folder that holds the graph file.
   traceback** adds the lines inside the libraries it called, and **⧉ Copy** copies it.
 * **Skip steps:** ⏭ on a card, or select cards (click, Shift-click for more) and press
   **S**, to leave them out of runs (see [Skipping steps](#skipping-steps)).
-* **Read and edit the code:** click a node card (or its `</>` button), or click a file in
-  the sidebar, to open its source in a panel with line numbers and syntax highlighting.
-  **✎ Edit** makes it editable (Tab indents, Enter keeps the indent). **Save** (Ctrl/⌘+S)
-  writes the `.py` file, updates the inputs and outputs of every card that uses it, and
-  marks them to re-run. **Cancel** or Esc discards your changes (press it twice if there
-  are unsaved edits). If the file was changed elsewhere since you opened it, Save refuses
-  instead of overwriting. **Copy** copies the code, ↻ re-reads it from disk, × closes it.
+* **Read and edit the code:** double-click a card (or click its `</>` button), or click a
+  file in the sidebar, to open it in the side panel, ready to edit, like any code editor:
+  Python and SQL highlighting, autocomplete (keywords, built-ins and names already in the
+  file), auto-closing brackets and quotes, bracket matching, code folding, several cursors
+  (Alt/⌥-click, or Ctrl/⌘+D to add the next match), find and replace (Ctrl/⌘+F), toggle
+  comment (Ctrl/⌘+/), and Tab / Shift+Tab to indent. A card that runs a `.sql` file gets a
+  tab for it beside the `.py`. **Save** (Ctrl/⌘+S) writes the file, updates the inputs and
+  outputs of every card that uses it, and marks them to re-run. **Revert** goes back to the
+  file on disk (Ctrl/⌘+Z brings your edits back). With no unsaved edits, the panel picks up
+  changes made to the file elsewhere; with unsaved edits it warns you instead, and Save
+  refuses if the file changed since you last loaded it. **Copy** copies the code, ↻
+  re-reads it from disk, × or Esc closes it (press Esc twice if there are unsaved edits).
 * **View a plot:** click a plot on a card to see it full size in the same panel. It
   updates when the step re-runs.
 * **Copy a plot:** right-click a plot on a card (or in the side panel) and pick

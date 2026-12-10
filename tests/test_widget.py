@@ -378,3 +378,10 @@ def test_reset_sizes_is_one_undo_step(tmp_path):
     send(w, type="undo")
     assert w.notice["text"] == "Undid size reset"
     assert (w.graph.nodes["a"].w, w.graph.nodes["a"].h, w.graph.nodes["a_2"].w) == (600, 400, 500)
+
+
+def test_notebook_bundle_includes_code_editor():
+    # notebooks get one ES module: the CodeMirror bundle, then widget.js
+    from analysis_graph.widget import GraphWidget
+    esm = GraphWidget._esm
+    assert "__agCM" in esm and esm.rstrip().endswith("export default { render };")
