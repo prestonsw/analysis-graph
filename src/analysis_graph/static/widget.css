@@ -268,22 +268,22 @@ body.vscode-high-contrast .ag-root {
 .ag-in { min-width: 0; }
 .ag-port.ag-in:has(textarea) { align-items: flex-start; }
 .ag-port.ag-in:has(textarea) > .ag-handle { margin-top: 4px; }
-.ag-port.ag-in:has(textarea) > .ag-port-name { line-height: 26px; }
+.ag-port.ag-in:has(textarea) > .ag-port-name { line-height: calc(26px * var(--ag-card-text, 1)); }
 .ag-port-name { flex: none; }
 .ag-outputs { align-items: flex-end; }
-.ag-port { display: flex; align-items: center; gap: 6px; min-height: 22px; font-size: calc(13.5px * var(--ag-card-text, 1)); }
+.ag-port { display: flex; align-items: center; gap: 6px; min-height: calc(22px * var(--ag-card-text, 1)); font-size: calc(13.5px * var(--ag-card-text, 1)); }
 .ag-port-name { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
 .ag-handle {
-  width: 14px;
-  height: 14px;
+  width: calc(14px * var(--ag-card-text, 1));
+  height: calc(14px * var(--ag-card-text, 1));
   border-radius: 50%;
   border: 2px solid var(--ag-edge);
   background: var(--ag-panel);
   flex: none;
   cursor: crosshair;
 }
-.ag-in .ag-handle { margin-left: -8px; }
-.ag-out .ag-handle { margin-right: -8px; background: var(--ag-edge); }
+.ag-in .ag-handle { margin-left: calc(-1px - 7px * var(--ag-card-text, 1)); }
+.ag-out .ag-handle { margin-right: calc(-1px - 7px * var(--ag-card-text, 1)); background: var(--ag-edge); }
 .ag-handle.ag-on { background: var(--ag-edge); }
 .ag-handle:hover, .ag-handle.ag-target { transform: scale(1.35); border-color: var(--ag-accent); background: var(--ag-accent); }
 
@@ -469,7 +469,7 @@ body[data-jp-theme-light="false"] .ag-code.ag-editing,
 body.vscode-dark .ag-code.ag-editing { --ag-code-bg: #10171e; }
 /* ------------------------------------------------------------ card size */
 /* Drag a bottom corner to resize a card; its outputs area takes up the space and scrolls. */
-.ag-resize { position: absolute; bottom: -4px; width: 16px; height: 16px; z-index: 2; touch-action: none; }
+.ag-resize { position: absolute; bottom: -4px; width: calc(16px * var(--ag-card-text, 1)); height: calc(16px * var(--ag-card-text, 1)); z-index: 2; touch-action: none; }
 .ag-resize-br { right: -4px; cursor: nwse-resize; }
 .ag-resize-bl { left: -4px; cursor: nesw-resize; }
 .ag-resize::after {
