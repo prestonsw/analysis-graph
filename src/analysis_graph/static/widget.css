@@ -54,8 +54,25 @@ body.vscode-high-contrast .ag-root {
   padding: 6px 8px;
   border-bottom: 1px solid var(--ag-border);
   background: var(--ag-panel);
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  overflow: hidden;
+  white-space: nowrap;
 }
+/* The toolbar never wraps: what doesn't fit shows as icons, then moves into the "⋯" menu. */
+.ag-toolbar > * { flex: none; }
+.ag-toolbar .ag-overflowed, .ag-toolbar .ag-sep-hidden { display: none !important; }
+.ag-toolbar.ag-compact .ag-btn.ag-has-ic:not([data-keep="100"]) .ag-lbl,
+.ag-toolbar.ag-compact .ag-confirm > .ag-lbl { display: none; }
+.ag-toolbar.ag-compact .ag-btn.ag-has-ic:not([data-keep="100"]) { min-width: 32px; padding: 3px 8px; }
+.ag-toolbar.ag-compact .ag-workers { margin-left: 0; }
+.ag-zoom { display: inline-flex; gap: 6px; }
+.ag-root .ag-btn.ag-more { margin-left: auto; font-weight: 700; }
+.ag-more-menu { min-width: 200px; }
+.ag-more-menu .ag-menu-row { padding: 5px 8px; display: flex; align-items: center; }
+.ag-more-menu .ag-menu-row .ag-workers { margin-left: 0; }
+.ag-more-menu .ag-menu-row .ag-path { margin-left: 0; }
+.ag-root .ag-menu-item:disabled { opacity: 0.5; cursor: default; background: none; color: var(--ag-ink); }
+.ag-root .ag-menu-item.ag-danger-item { color: var(--ag-err); }
 .ag-btn {
   font: inherit;
   padding: 3px 10px;
@@ -73,8 +90,16 @@ body.vscode-high-contrast .ag-root {
 .ag-select { font: inherit; padding: 2px 4px; border: 1px solid var(--ag-border); border-radius: 5px; background: var(--ag-panel); color: var(--ag-ink); cursor: pointer; }
 .ag-select:hover { border-color: var(--ag-accent); }
 .ag-path { color: var(--ag-muted); font-size: 14px; margin-left: 4px; }
+/* a short message that floats over the top of the canvas */
 .ag-notice {
-  margin-left: auto;
+  position: absolute;
+  top: 8px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 30;
+  max-width: calc(100% - 24px);
+  pointer-events: none;
+  box-shadow: var(--ag-shadow);
   font-size: 14px;
   padding: 2px 8px;
   border-radius: 4px;
@@ -82,8 +107,8 @@ body.vscode-high-contrast .ag-root {
   transition: opacity 0.2s;
 }
 .ag-notice.ag-show { opacity: 1; }
-.ag-notice.ag-info { background: var(--ag-accent-soft); color: var(--ag-accent); }
-.ag-notice.ag-error { background: rgba(192, 57, 43, 0.12); color: var(--ag-err); }
+.ag-notice.ag-info { background: linear-gradient(var(--ag-accent-soft), var(--ag-accent-soft)), var(--ag-panel); color: var(--ag-accent); }
+.ag-notice.ag-error { background: linear-gradient(rgba(192, 57, 43, 0.12), rgba(192, 57, 43, 0.12)), var(--ag-panel); color: var(--ag-err); }
 
 .ag-body { display: flex; flex: 1; min-height: 0; position: relative; }
 
