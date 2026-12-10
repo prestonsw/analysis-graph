@@ -295,7 +295,7 @@ class Graph:
         node_id = self._unique_id(id or Path(rel).stem)
         if x is None or y is None:
             n = len(self.nodes)
-            x, y = 80 + 480 * (n % 4), 80 + 240 * (n // 4)
+            x, y = 80 + 600 * (n % 4), 80 + 240 * (n // 4)
         node = Node(id=node_id, file=rel, x=x, y=y, label=label, params=dict(params))
         self.nodes[node_id] = node
         self.refresh(node_id)
