@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "analysis-graph"
-version = "0.3.11"
+version = "0.3.12"
 description = "Wire Python files together on a graph-paper canvas inside Jupyter and VS Code notebooks."
 readme = "README.md"
 requires-python = ">=3.9"
@@ -46,4 +46,4 @@ testpaths = ["tests"]
 "jupyter-config/jupyter_server_config.d/analysis_graph.json" = "etc/jupyter/jupyter_server_config.d/analysis_graph.json"
 
 [tool.hatch.build.targets.sdist]
-exclude = ["jupyterlab-ext/node_modules", "vscode-extension/node_modules", "vscode-extension/python", "*.vsix"]
+exclude = ["jupyterlab-ext/node_modules", "editor/node_modules", "vscode-extension/node_modules", "vscode-extension/python", "*.vsix"]

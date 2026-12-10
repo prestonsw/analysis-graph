@@ -22,8 +22,18 @@ from .preview import as_table, preview, table_text
 STATIC = Path(__file__).parent / "static"
 
 
+def _widget_esm() -> str:
+    """widget.js with the code editor (codemirror.js, a plain script that sets
+    ``globalThis.__agCM``) in front, so notebooks get it without a CDN or a second file."""
+    code = (STATIC / "widget.js").read_text(encoding="utf-8")
+    editor = STATIC / "codemirror.js"
+    if editor.exists():
+        code = editor.read_text(encoding="utf-8") + "\n;\n" + code
+    return code
+
+
 class GraphWidget(anywidget.AnyWidget):
-    _esm = STATIC / "widget.js"
+    _esm = _widget_esm()
     _css = STATIC / "widget.css"
 
     nodes = traitlets.List([]).tag(sync=True)
