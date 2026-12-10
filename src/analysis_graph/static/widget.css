@@ -583,3 +583,24 @@ body[data-jp-theme-light="false"] .ag-cm .tok-string, body[data-jp-theme-light="
 body.vscode-dark .ag-cm .tok-string, body.vscode-dark .ag-cm .tok-string2 { color: #a5d6a7; }
 body[data-jp-theme-light="false"] .ag-cm .tok-number, body.vscode-dark .ag-cm .tok-number { color: #f78c6c; }
 body[data-jp-theme-light="false"] .ag-cm .tok-propertyName, body.vscode-dark .ag-cm .tok-propertyName { color: #b8c7d3; }
+
+/* quick tooltips for icon buttons (see addTooltips in widget.js) */
+.ag-tip {
+  position: absolute;
+  z-index: 60;
+  display: none;
+  max-width: 320px;
+  padding: 6px 9px;
+  background: var(--ag-panel);
+  color: var(--ag-ink);
+  border: 1px solid var(--ag-border);
+  border-radius: 5px;
+  box-shadow: 0 4px 16px rgba(20, 40, 60, 0.18);
+  font-size: 13px;
+  line-height: 1.35;
+  pointer-events: none;
+  white-space: pre-line;
+}
+.ag-tip.ag-show { display: block; }
+.ag-tip-name { font-weight: 650; }
+.ag-tip-name + .ag-tip-desc { margin-top: 2px; color: var(--ag-muted); }

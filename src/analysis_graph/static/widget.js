@@ -701,7 +701,7 @@ const KEEP_DEFAULT = 40;
 const ICON_LABEL = /^([^\p{L}\p{N}\s]+)\s+(\S[\s\S]*)$/u;
 
 function adaptToolbar(toolbar, root) {
-  const more = h("button", { class: "ag-btn ag-icon ag-more", title: "More actions", "aria-haspopup": "menu", "aria-expanded": "false" }, "⋯");
+  const more = h("button", { class: "ag-btn ag-icon ag-more", "data-tip": "More actions", title: "More actions", "aria-haspopup": "menu", "aria-expanded": "false" }, "⋯");
   const menu = h("div", { class: "ag-menu ag-more-menu", role: "menu" });
   toolbar.append(more);
   root.append(menu);
@@ -724,7 +724,9 @@ function adaptToolbar(toolbar, root) {
     btn.dataset.label = text.trim();
     btn.replaceChildren(h("span", { class: "ag-ic" }, m[1]), h("span", { class: "ag-lbl" }, " " + m[2]));
     btn.setAttribute("aria-label", text.trim());
-    if (!btn.title || btn.dataset.autoTitle) { btn.title = text.trim(); btn.dataset.autoTitle = "1"; }
+    // Only a title this made itself is replaced; one the app set (now or later) stays.
+    const cur = btn.getAttribute("title") || btn.dataset.tipTitle || "";
+    if (!cur || cur === btn.dataset.autoTitle) { btn.title = text.trim(); btn.dataset.autoTitle = text.trim(); delete btn.dataset.tipTitle; }
   }
 
   function restoreMoved() {
@@ -848,6 +850,104 @@ function adaptToolbar(toolbar, root) {
   };
 }
 
+// ------------------------------------------------------------ tooltips for small buttons
+// Icon buttons (the ones on each card, and toolbar buttons squeezed down to their icon) get a
+// quick tooltip that names them in bold, with the longer hint from their title under it. The
+// browser's own title tooltip is slow, and it never shows on a card that re-renders while
+// running, so this one is drawn by the canvas and follows the button under the pointer.
+const TIP_TARGETS = ".ag-mini, .ag-btn";
+const TIP_DELAY = 450; // ms before the first tooltip; moving to the next button shows it at once
+const TIP_WARM = 600; // ms after a tooltip hides during which the next one shows at once
+
+function tipName(btn) {
+  if (btn.dataset.tip) return btn.dataset.tip;
+  const lbl = btn.querySelector(":scope > .ag-lbl");
+  if (lbl && getComputedStyle(lbl).display === "none") {
+    const label = btn.dataset.label || btn.textContent.trim();
+    return label.match(ICON_LABEL)?.[2] ?? label;
+  }
+  return "";
+}
+
+function addTooltips(root) {
+  const tip = h("div", { class: "ag-tip", role: "tooltip" });
+  root.append(tip);
+  let target = null, timer = 0, hiddenAt = -Infinity;
+
+  // While its tooltip is up a button's title moves to data-tip-title, so the browser's own
+  // tooltip doesn't show on top. Put back on leave, unless the app has set a new title meanwhile.
+  const titleOf = (btn) => btn.getAttribute("title") || btn.dataset.tipTitle || "";
+  function release() {
+    if (!target) return;
+    if (target.dataset.tipTitle !== undefined) {
+      if (!target.getAttribute("title")) target.setAttribute("title", target.dataset.tipTitle);
+      delete target.dataset.tipTitle;
+    }
+    target = null;
+  }
+  function hide() {
+    clearTimeout(timer);
+    if (tip.classList.contains("ag-show")) hiddenAt = performance.now();
+    tip.classList.remove("ag-show");
+    release();
+  }
+  function show() {
+    if (!target?.isConnected) return hide();
+    const name = tipName(target);
+    const desc = titleOf(target).trim();
+    if (!name && !desc) return;
+    if (target.getAttribute("title")) { target.dataset.tipTitle = target.getAttribute("title"); target.removeAttribute("title"); }
+    tip.replaceChildren(...(name ? [h("div", { class: "ag-tip-name" }, name)] : []),
+      ...(desc && desc !== name && desc !== target.dataset.label ? [h("div", { class: "ag-tip-desc" }, desc)] : []));
+    tip.classList.add("ag-show");
+    const rr = root.getBoundingClientRect(), br = target.getBoundingClientRect();
+    const tw = tip.offsetWidth, th = tip.offsetHeight;
+    let top = br.bottom - rr.top + 6;
+    if (top + th > rr.height - 4 && br.top - rr.top - th - 6 >= 4) top = br.top - rr.top - th - 6;
+    const left = Math.max(4, Math.min(br.left - rr.left + br.width / 2 - tw / 2, rr.width - tw - 4));
+    tip.style.top = `${top}px`;
+    tip.style.left = `${left}px`;
+  }
+
+  root.addEventListener("pointerover", (e) => {
+    if (e.pointerType === "touch") return;
+    const btn = e.target.closest?.(TIP_TARGETS);
+    if (btn === target) return;
+    const wasShown = tip.classList.contains("ag-show");
+    hide();
+    if (!btn || !root.contains(btn) || btn.closest(".ag-menu")) return;
+    target = btn;
+    const warm = wasShown || performance.now() - hiddenAt < TIP_WARM;
+    timer = setTimeout(show, warm ? 0 : TIP_DELAY);
+  });
+  root.addEventListener("pointerout", (e) => {
+    if (target && !target.contains(e.relatedTarget)) hide();
+  });
+  // A click, a drag, a key or a scroll puts the tooltip away until the pointer moves to another button.
+  const away = () => {
+    clearTimeout(timer);
+    if (tip.classList.contains("ag-show")) { tip.classList.remove("ag-show"); hiddenAt = performance.now(); }
+  };
+  root.addEventListener("pointerdown", away, true);
+  root.addEventListener("wheel", away, { passive: true, capture: true });
+  root.addEventListener("keydown", away, true);
+  // The cards re-render while they run: carry the tooltip over to the same button in the new card.
+  const mo = new MutationObserver(() => {
+    if (!target || target.isConnected) return;
+    const shown = tip.classList.contains("ag-show");
+    release();
+    const under = lastPt && document.elementFromPoint(lastPt.x, lastPt.y)?.closest?.(TIP_TARGETS);
+    if (!under || !root.contains(under) || under.closest(".ag-menu")) return hide();
+    target = under;
+    if (shown) show(); else { clearTimeout(timer); timer = setTimeout(show, TIP_DELAY); }
+  });
+  let lastPt = null;
+  root.addEventListener("pointermove", (e) => { lastPt = { x: e.clientX, y: e.clientY }; }, { passive: true });
+  mo.observe(root, { subtree: true, childList: true });
+
+  return () => { hide(); mo.disconnect(); };
+}
+
 function render({ model, el }) {
   const view = { x: 40, y: 40, z: 1 };
   const nodeEls = new Map(); // id -> { el, sig }
@@ -916,8 +1016,8 @@ function render({ model, el }) {
     drawEdges();
   }
   renderWiresButton();
-  const zoomIn = h("button", { class: "ag-btn ag-icon", title: "Zoom in", onclick: () => zoomAt(1.2) }, "+");
-  const zoomOut = h("button", { class: "ag-btn ag-icon", title: "Zoom out", onclick: () => zoomAt(1 / 1.2) }, "−");
+  const zoomIn = h("button", { class: "ag-btn ag-icon", "data-tip": "Zoom in", title: "Zoom in", onclick: () => zoomAt(1.2) }, "+");
+  const zoomOut = h("button", { class: "ag-btn ag-icon", "data-tip": "Zoom out", title: "Zoom out", onclick: () => zoomAt(1 / 1.2) }, "−");
   // Shown while any card is skipped, so skips are never forgotten about.
   const unskipBtn = h("button", { class: "ag-btn ag-unskip", title: "Include every skipped card in runs again", onclick: () => model.send({ type: "skip", ids: [], skip: false }) });
   // Changes save themselves, so the toolbar only says so. "Save as…" appears only when there is
@@ -982,12 +1082,12 @@ function render({ model, el }) {
   const editBtn = h("button", { class: "ag-btn", title: "Edit this file", onclick: () => startEdit() }, "✎ Edit");
   const saveCodeBtn = h("button", { class: "ag-btn ag-primary", style: "display:none", title: "Save the file (Ctrl/⌘+S). Cards that use it will need to run again.", onclick: () => saveEdit() }, "Save");
   const cancelBtn = h("button", { class: "ag-btn", style: "display:none", title: globalThis.__agCM ? "Discard your changes and go back to the file on disk (Ctrl/⌘+Z undoes this)" : "Discard your changes", onclick: () => cancelEdit() }, globalThis.__agCM ? "Revert" : "Cancel");
-  const reloadCodeBtn = h("button", { class: "ag-btn", title: "Re-read this file from disk", onclick: () => viewing && requestSource(viewing) }, "↻");
+  const reloadCodeBtn = h("button", { class: "ag-btn", "data-tip": "Reload", title: "Re-read this file from disk", onclick: () => viewing && requestSource(viewing) }, "↻");
   const codePanel = h("div", { class: "ag-code", "aria-hidden": "true" },
     h("div", { class: "ag-code-head" },
       h("div", { class: "ag-code-names" }, codeTitle, codeFile, codeTabs),
       editBtn, saveCodeBtn, cancelBtn, copyBtn, reloadCodeBtn,
-      h("button", { class: "ag-btn ag-icon", title: "Close (Esc)", onclick: () => closeCode() }, "×")),
+      h("button", { class: "ag-btn ag-icon", "data-tip": "Close", title: "Close the panel (Esc)", onclick: () => closeCode() }, "×")),
     codeBody);
   // Drag the panel's left edge to make it wider or narrower; the width is remembered.
   const PANEL_KEY = "analysis-graph:code-width";
@@ -1018,6 +1118,7 @@ function render({ model, el }) {
   const root = h("div", { class: "ag-root" }, toolbar, body);
   el.append(root);
   const stopAdapting = adaptToolbar(toolbar, root);
+  const stopTips = addTooltips(root);
 
   // ------------------------------------------------------------ view
   function applyView() {
@@ -1119,12 +1220,12 @@ function render({ model, el }) {
       h("span", { class: "ag-dot", title: skipped ? "skipped" : state }),
       h("span", { class: "ag-title", title: n.label }, n.label),
       h("div", { class: "ag-node-actions" },
-      h("button", { class: "ag-mini ag-code-btn", title: n.linked?.length ? `Read ${n.linked[0].file.split("/").pop()} (and the .py in the next tab)` : "Read this file's code", onclick: (e) => { e.stopPropagation(); openMain(n); } }, "</>"),
-      h("button", { class: "ag-mini ag-skip-btn" + (n.skip ? " ag-on" : ""), title: n.skip ? "Skipped: runs leave this card out and use its last result. Click (or S) to include it again." : "Skip this card in runs and reuse its last result (S)", onclick: (e) => { e.stopPropagation(); toggleSkip(selected.has(n.id) ? [...selected] : [n.id], !n.skip); } }, "⏭"),
+      h("button", { class: "ag-mini ag-code-btn", "data-tip": "Code", title: n.linked?.length ? `Read ${n.linked[0].file.split("/").pop()} (and the .py in the next tab)` : "Read this file's code", onclick: (e) => { e.stopPropagation(); openMain(n); } }, "</>"),
+      h("button", { class: "ag-mini ag-skip-btn" + (n.skip ? " ag-on" : ""), "data-tip": n.skip ? "Skipped" : "Skip", title: n.skip ? "Skipped: runs leave this card out and use its last result. Click (or S) to include it again." : "Skip this card in runs and reuse its last result (S)", onclick: (e) => { e.stopPropagation(); toggleSkip(selected.has(n.id) ? [...selected] : [n.id], !n.skip); } }, "⏭"),
       st?.state === "running"
-        ? h("button", { class: "ag-mini ag-stop-btn", title: "Stop this card. The rest of the run goes on; the cards below it wait.", onclick: (e) => { e.stopPropagation(); model.send({ type: "stop", id: n.id }); } }, "■")
-        : h("button", { class: "ag-mini", title: (n.skip ? "Run this card anyway (it stays marked as skipped), plus what it depends on" : "Run this card and everything it depends on") + ".\n⌥/Alt-click: run only this card, with the last results of the cards above it.", onclick: (e) => { e.stopPropagation(); runCard(n.id, e.altKey); } }, "▶"),
-      h("button", { class: "ag-mini", title: "Remove from graph (the file is kept)", onclick: (e) => { e.stopPropagation(); model.send({ type: "remove", id: n.id }); } }, "×")));
+        ? h("button", { class: "ag-mini ag-stop-btn", "data-tip": "Stop", title: "Stop this card. The rest of the run goes on; the cards below it wait.", onclick: (e) => { e.stopPropagation(); model.send({ type: "stop", id: n.id }); } }, "■")
+        : h("button", { class: "ag-mini", "data-tip": n.skip ? "Run anyway" : "Run", title: (n.skip ? "Run this card anyway (it stays marked as skipped), plus what it depends on" : "Run this card and everything it depends on") + ".\n⌥/Alt-click: run only this card, with the last results of the cards above it.", onclick: (e) => { e.stopPropagation(); runCard(n.id, e.altKey); } }, "▶"),
+      h("button", { class: "ag-mini", "data-tip": "Remove", title: "Remove from graph (the file is kept)", onclick: (e) => { e.stopPropagation(); model.send({ type: "remove", id: n.id }); } }, "×")));
     card.addEventListener("dblclick", (e) => {
       if (e.target.closest("button, input, textarea, details, .ag-handle, .ag-resize, .ag-chip, .ag-title")) return;
       e.stopPropagation();
@@ -2613,6 +2714,7 @@ function render({ model, el }) {
     ro.disconnect();
     io.disconnect();
     stopAdapting();
+    stopTips();
   };
 }
 
