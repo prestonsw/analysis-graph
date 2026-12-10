@@ -252,8 +252,8 @@ body.vscode-high-contrast .ag-root {
   color: var(--ag-muted);
   cursor: pointer;
   font-size: calc(15px * var(--ag-card-text, 1));
-  width: 26px;
-  height: 26px;
+  width: calc(26px * var(--ag-card-text, 1));
+  height: calc(26px * var(--ag-card-text, 1));
   border-radius: 4px;
   padding: 0;
 }
