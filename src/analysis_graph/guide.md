@@ -127,7 +127,7 @@ step's cache key, so changing the SQL marks the step stale.
 
 `file` is relative to the graph file. `params` holds values for unwired inputs. Each input
 takes at most one wire; an output can feed any number of inputs. No cycles. `x`/`y` place
-the card (about 420 px wide, and up to 340 px tall with a plot showing). Optional `w`/`h`
+the card (about 504 px wide, and up to 340 px tall with a plot showing). Optional `w`/`h`
 hold a card size set by dragging its corner on the canvas; leave them out to fit the content. Lay cards out left
 to right in data-flow order, with space between them.
 

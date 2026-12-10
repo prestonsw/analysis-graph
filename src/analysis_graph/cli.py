@@ -30,7 +30,7 @@ CLAUDE_START = "<!-- analysis-graph guide: start (regenerate with `analysis-grap
 CLAUDE_END = "<!-- analysis-graph guide: end -->"
 
 #: room a card takes on the grid, for placing new steps without overlapping others
-CARD_W, CARD_H = 300, 300
+CARD_W, CARD_H = 504, 300  # a card is 504px wide on the canvas
 
 
 #: commands that change the graph file
@@ -100,7 +100,7 @@ def _free_spot(g: Graph, parents: list[str], skip: str | None = None) -> tuple[f
     others = [n for nid, n in g.nodes.items() if nid != skip]
     if parents:
         ps = [g.nodes[p] for p in parents]
-        x = max(p.x for p in ps) + CARD_W + 40
+        x = max(p.x for p in ps) + CARD_W + 80
         y = min(p.y for p in ps)
     elif others:
         x = min(n.x for n in others)
