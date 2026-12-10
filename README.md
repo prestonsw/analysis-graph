@@ -172,8 +172,11 @@ The sidebar lists the `.py` files in the folder that holds the graph file.
   type; drag the box's corner to make it bigger. Enter saves, Shift+Enter adds a line, Esc
   cancels. Widening the card shows more of each value.
 * **Keep data flowing left to right:** drag a card past the cards that use its outputs and
-  they (and everything after them) move along to stay to its right. **Tidy up** lines all
-  cards up in columns by data flow; **Collapse / Expand outputs** opens or closes every
+  they (and everything after them) move along to stay to its right. **Tidy up** lays the
+  graph out in layers: columns by data flow, each card lined up with the cards it connects
+  to so chains of steps read as straight rows, columns ordered so as few wires cross as
+  possible, a clear channel for wires that skip ahead, and even spacing. Separate groups of
+  cards stack one above the other and unwired cards go underneath; **Collapse / Expand outputs** opens or closes every
   card's outputs at once. **⤡ Reset sizes** (shown once any card has been resized) puts
   every card back to its default size, like double-clicking each corner; Ctrl/⌘+Z undoes it.
 * **Wires:** straight wires (the default) find their way around cards instead of passing

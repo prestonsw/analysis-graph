@@ -358,6 +358,278 @@ function roundedPath(pts) {
   return d + ` L ${z.x} ${z.y}`;
 }
 
+// ------------------------------------------------------------ layered layout
+// "Tidy up" lays the graph out in layers, the way graph tools such as ELK and Graphviz do:
+//  1. Columns: each card goes in a column by how many steps feed into it. A card that feeds
+//     more wires than it takes in sits just left of the first card it feeds, not far away.
+//  2. Channels: a wire that skips over columns gets a channel through each column it crosses,
+//     so it runs straight past the cards there, never behind one. Wires from one output share it.
+//  3. Order: each column is ordered so as few wires cross as possible (sweeps that put each card
+//     at the average place of its neighbours, then swaps of neighbouring cards).
+//  4. Alignment: each card moves up or down to line its inputs up with the outputs feeding them,
+//     so a chain of steps is one straight row and a card that fans out sits in the middle of the
+//     cards it feeds, with even gaps between the cards in a column.
+// Separate groups of connected cards are stacked one above the other, in the order they are on
+// the canvas now; cards with no wires at all go in a row underneath.
+const LAYOUT_ROW_GAP = 60; // space between cards in a column
+const LAYOUT_COL_GAP = 100; // space between columns, at least...
+const LAYOUT_LANE = 12; // ...and room for each output whose wires turn in that space to have its own lane
+const LAYOUT_CHANNEL = 20; // height of the channel a long wire gets through a column
+const LAYOUT_CHANNEL_GAP = 20; // space between a channel and a card
+const LAYOUT_GROUP_GAP = 120; // space between separate groups of cards
+
+// cards: [{id, x, y, w, h, ins: {port: dy}, outs: {port: dy}}], dy the height of the port's
+// handle from the card's top (x and y, where the card is now, only break ties).
+// edges: [{source, source_port, target, target_port}].
+// Returns Map id -> {x, y}, with the top-left of the whole layout at (0, 0).
+function layeredLayout(cards, edges, grid = 20) {
+  const byId = new Map(cards.map((c) => [c.id, c]));
+  const es = edges.filter((e) => e.source !== e.target && byId.has(e.source) && byId.has(e.target));
+  // groups of cards connected by wires
+  const root = new Map(cards.map((c) => [c.id, c.id]));
+  const find = (a) => { while (root.get(a) !== a) { root.set(a, root.get(root.get(a))); a = root.get(a); } return a; };
+  for (const e of es) root.set(find(e.source), find(e.target));
+  const groups = new Map();
+  for (const c of cards) { const r = find(c.id); if (!groups.has(r)) groups.set(r, []); groups.get(r).push(c); }
+  const near = (a, b) => a.y - b.y || a.x - b.x;
+  const top = (g) => g.reduce((m, c) => (near(c, m) < 0 ? c : m));
+  const linkedGroups = [...groups.values()].filter((g) => g.length > 1).sort((a, b) => near(top(a), top(b)));
+  const loose = [...groups.values()].filter((g) => g.length === 1).map((g) => g[0]).sort(near);
+
+  const out = new Map();
+  let y = 0, width = 0;
+  for (const g of linkedGroups) {
+    const ids = new Set(g.map((c) => c.id));
+    const placed = layoutGroup(g, es.filter((e) => ids.has(e.source)), grid);
+    let h = 0;
+    for (const [id, p] of placed) {
+      out.set(id, { x: p.x, y: p.y + y });
+      h = Math.max(h, p.y + byId.get(id).h);
+      width = Math.max(width, p.x + byId.get(id).w);
+    }
+    y += Math.ceil((h + LAYOUT_GROUP_GAP) / grid) * grid;
+  }
+  // cards with no wires: rows underneath, as wide as the rest (or a few cards wide)
+  const rowW = Math.max(width, loose.slice(0, 3).reduce((a, c) => a + c.w + LAYOUT_COL_GAP, 0));
+  let x = 0, rowH = 0;
+  for (const c of loose) {
+    if (x > 0 && x + c.w > rowW) { x = 0; y += Math.ceil((rowH + LAYOUT_ROW_GAP) / grid) * grid; rowH = 0; }
+    out.set(c.id, { x, y });
+    x += Math.ceil((c.w + LAYOUT_COL_GAP) / grid) * grid;
+    rowH = Math.max(rowH, c.h);
+  }
+  return out;
+}
+
+function layoutGroup(cards, edges, grid) {
+  const card = new Map(cards.map((c) => [c.id, c]));
+  const near = (a, b) => a.y - b.y || a.x - b.x;
+  // ---- 1. columns. Wires that would make a loop are left out of the layout.
+  const kids = new Map(cards.map((c) => [c.id, []])), parents = new Map(cards.map((c) => [c.id, []]));
+  const state = new Map(), topo = [];
+  const visit = (id) => {
+    state.set(id, 1);
+    for (const e of edges) {
+      if (e.source !== id) continue;
+      const s = state.get(e.target);
+      if (s === 1) continue; // back to a card still being visited: a loop
+      kids.get(id).push(e); parents.get(e.target).push(e);
+      if (!s) visit(e.target);
+    }
+    state.set(id, 2);
+    topo.push(id);
+  };
+  for (const c of [...cards].sort(near)) if (!state.has(c.id)) visit(c.id);
+  topo.reverse();
+  const rank = new Map();
+  for (const id of topo) rank.set(id, Math.max(-1, ...parents.get(id).map((e) => rank.get(e.source))) + 1);
+  // pull a card right, next to what it feeds, when that shortens more wires than it stretches
+  for (const id of [...topo].reverse()) {
+    const ks = kids.get(id);
+    if (!ks.length) continue;
+    const outs = new Set(ks.map((e) => e.source_port)).size; // wires from one output share a trunk
+    if (outs > parents.get(id).length || !parents.get(id).length) rank.set(id, Math.min(...ks.map((e) => rank.get(e.target))) - 1);
+  }
+  const r0 = Math.min(...rank.values());
+  for (const [k, v] of rank) rank.set(k, v - r0);
+  const nLayers = Math.max(...rank.values()) + 1;
+
+  // ---- 2. channels for wires that skip columns, one per output per column
+  const items = new Map(); // id -> {id, h, ins, outs, dummy, layer}
+  for (const c of cards) items.set(c.id, { id: c.id, h: c.h, ins: c.ins, outs: c.outs, dummy: false, layer: rank.get(c.id), y0: c.y });
+  const segs = []; // {s, sp, t, tp, w, key}
+  for (const id of topo) for (const e of kids.get(id)) {
+    const key = `${e.source}\u0000${e.source_port}`;
+    let s = e.source, sp = e.source_port;
+    for (let r = rank.get(e.source) + 1; r < rank.get(e.target); r++) {
+      const d = `\u0000${key}\u0000${r}`;
+      if (!items.has(d)) {
+        items.set(d, { id: d, h: LAYOUT_CHANNEL, ins: { "": LAYOUT_CHANNEL / 2 }, outs: { "": LAYOUT_CHANNEL / 2 }, dummy: true, layer: r, y0: card.get(e.source).y });
+        segs.push({ s, sp, t: d, tp: "", key });
+      }
+      s = d; sp = "";
+    }
+    if (!segs.some((g) => g.s === s && g.sp === sp && g.t === e.target && g.tp === e.target_port)) segs.push({ s, sp, t: e.target, tp: e.target_port, key });
+  }
+  for (const g of segs) {
+    const n = items.get(g.s).dummy + items.get(g.t).dummy;
+    g.w = n === 2 ? 8 : n === 1 ? 2 : 1; // keep long wires straightest
+  }
+  const segsIn = new Map([...items.keys()].map((k) => [k, []])), segsOut = new Map([...items.keys()].map((k) => [k, []]));
+  for (const g of segs) { segsOut.get(g.s).push(g); segsIn.get(g.t).push(g); }
+  let layers = Array.from({ length: nLayers }, () => []);
+  for (const it of items.values()) layers[it.layer].push(it.id);
+  for (const L of layers) L.sort((a, b) => items.get(a).y0 - items.get(b).y0 || (a < b ? -1 : 1));
+
+  // ---- 3. order within columns
+  // where a port sits, counting each card in a column as 1: its place plus how far down the port is
+  const frac = (id, port, side) => { const it = items.get(id); const dy = (side === "in" ? it.ins : it.outs)[port]; return it.dummy ? 0.5 : Math.min(1, Math.max(0, (dy ?? it.h / 2) / Math.max(1, it.h))) * 0.9; };
+  const idx = new Map();
+  const index = () => { for (const L of layers) L.forEach((id, i) => idx.set(id, i)); };
+  const crossings = (li) => {
+    const ws = [];
+    for (const id of layers[li]) for (const g of segsOut.get(id)) ws.push([idx.get(g.s) + frac(g.s, g.sp, "out"), idx.get(g.t) + frac(g.t, g.tp, "in")]);
+    let n = 0;
+    for (let i = 0; i < ws.length; i++) for (let j = i + 1; j < ws.length; j++) if ((ws[i][0] - ws[j][0]) * (ws[i][1] - ws[j][1]) < 0) n++;
+    return n;
+  };
+  const total = () => { let n = 0; for (let i = 0; i + 1 < nLayers; i++) n += crossings(i); return n; };
+  const sweep = (li, down) => {
+    const L = layers[li];
+    const key = new Map();
+    for (const id of L) {
+      const gs = down ? segsIn.get(id) : segsOut.get(id);
+      key.set(id, gs.length ? gs.reduce((a, g) => a + (down ? idx.get(g.s) + frac(g.s, g.sp, "out") : idx.get(g.t) + frac(g.t, g.tp, "in")), 0) / gs.length : idx.get(id));
+    }
+    L.sort((a, b) => key.get(a) - key.get(b) || idx.get(a) - idx.get(b));
+    L.forEach((id, i) => idx.set(id, i));
+  };
+  index();
+  let best = layers.map((L) => [...L]), bestN = total();
+  for (let it = 0; it < 12 && bestN > 0; it++) {
+    for (let li = 1; li < nLayers; li++) sweep(li, true);
+    for (let li = nLayers - 2; li >= 0; li--) sweep(li, false);
+    const n = total();
+    if (n < bestN) { bestN = n; best = layers.map((L) => [...L]); }
+  }
+  layers = best;
+  index();
+  // swap neighbours in a column while that removes crossings
+  for (let pass = 0, better = true; better && pass < 20; pass++) {
+    better = false;
+    for (let li = 0; li < nLayers; li++) {
+      const L = layers[li];
+      for (let i = 0; i + 1 < L.length; i++) {
+        const here = () => (li > 0 ? crossings(li - 1) : 0) + (li + 1 < nLayers ? crossings(li) : 0);
+        const before = here();
+        [L[i], L[i + 1]] = [L[i + 1], L[i]]; idx.set(L[i], i); idx.set(L[i + 1], i + 1);
+        if (here() < before) { better = true; continue; }
+        [L[i], L[i + 1]] = [L[i + 1], L[i]]; idx.set(L[i], i); idx.set(L[i + 1], i + 1);
+      }
+    }
+  }
+
+  // ---- 4. heights: each column as close as it can get to lining every wire up, keeping its
+  // order and gaps (a weighted least-squares fit, solved by pooling adjacent violators)
+  const Y = new Map();
+  // gaps are rounded so that cards packed tight against each other are all on the grid together
+  const gapAfter = (a, b) => {
+    const gap = items.get(a).dummy && items.get(b).dummy ? 0 : items.get(a).dummy || items.get(b).dummy ? LAYOUT_CHANNEL_GAP : LAYOUT_ROW_GAP;
+    return Math.ceil((items.get(a).h + gap) / grid) * grid - items.get(a).h;
+  };
+  for (const L of layers) { let y = 0; for (let i = 0; i < L.length; i++) { Y.set(L[i], y); y += items.get(L[i]).h + (i + 1 < L.length ? gapAfter(L[i], L[i + 1]) : 0); } }
+  const fitLayer = (L, useIn, useOut) => {
+    const blocks = [];
+    let off = 0;
+    for (let i = 0; i < L.length; i++) {
+      const id = L[i], it = items.get(id);
+      let sw = 0, sy = 0;
+      if (useIn) for (const g of segsIn.get(id)) { sw += g.w; sy += g.w * (Y.get(g.s) + items.get(g.s).outs[g.sp] - it.ins[g.tp]); }
+      if (useOut) for (const g of segsOut.get(id)) { sw += g.w; sy += g.w * (Y.get(g.t) + items.get(g.t).ins[g.tp] - it.outs[g.sp]); }
+      const w = sw || 0.001, t = (sw ? sy / sw : Y.get(id)) - off;
+      blocks.push({ w, v: t, n: 1 });
+      while (blocks.length > 1 && blocks[blocks.length - 2].v > blocks[blocks.length - 1].v) {
+        const b = blocks.pop(), a = blocks[blocks.length - 1];
+        a.v = (a.v * a.w + b.v * b.w) / (a.w + b.w); a.w += b.w; a.n += b.n;
+      }
+      if (i + 1 < L.length) off += it.h + gapAfter(id, L[i + 1]);
+    }
+    let i = 0; off = 0;
+    for (const b of blocks) for (let k = 0; k < b.n; k++, i++) {
+      Y.set(L[i], b.v + off);
+      if (i + 1 < L.length) off += items.get(L[i]).h + gapAfter(L[i], L[i + 1]);
+    }
+  };
+  for (let it = 0; it < 10; it++) {
+    for (let li = 1; li < nLayers; li++) fitLayer(layers[li], true, false);
+    for (let li = nLayers - 2; li >= 0; li--) fitLayer(layers[li], false, true);
+  }
+  for (let it = 0; it < 4; it++) for (let li = 0; li < nLayers; li++) fitLayer(layers[li], true, true);
+  // Least squares leaves a card with wires pulling both ways halfway between them, so no wire is
+  // straight. Now move each card, within the room it has, to its weighted median: that makes as
+  // many wires as it can exactly straight, and keeps a card that fans out in the middle.
+  for (let it = 0; it < 6; it++) {
+    let moved = false;
+    for (const L of layers) for (let i = 0; i < L.length; i++) {
+      const id = L[i], item = items.get(id);
+      const want = [];
+      for (const g of segsIn.get(id)) want.push([Y.get(g.s) + items.get(g.s).outs[g.sp] - item.ins[g.tp], g.w, true]);
+      for (const g of segsOut.get(id)) want.push([Y.get(g.t) + items.get(g.t).ins[g.tp] - item.outs[g.sp], g.w, false]);
+      if (!want.length) continue;
+      want.sort((a, b) => a[0] - b[0]);
+      const half = want.reduce((a, w) => a + w[1], 0) / 2;
+      let acc = 0, lo = want[0], hi = want[want.length - 1];
+      for (const w of want) { acc += w[1]; if (acc >= half - 1e-9) { lo = w; break; } }
+      acc = 0;
+      for (let k = want.length - 1; k >= 0; k--) { acc += want[k][1]; if (acc >= half - 1e-9) { hi = want[k]; break; } }
+      // pulled equally by a wire in and a wire out: line up with the wire in, so a chain of steps
+      // reads as one row. Pulled equally by two wires on one side (a fan): stay in the middle.
+      let y = lo[2] !== hi[2] ? (lo[2] ? lo[0] : hi[0]) : Math.min(hi[0], Math.max(lo[0], Y.get(id)));
+      if (i > 0) y = Math.max(y, Y.get(L[i - 1]) + items.get(L[i - 1]).h + gapAfter(L[i - 1], id));
+      if (i + 1 < L.length) y = Math.min(y, Y.get(L[i + 1]) - item.h - gapAfter(id, L[i + 1]));
+      if (Math.abs(y - Y.get(id)) > 0.01) { Y.set(id, y); moved = true; }
+    }
+    if (!moved) break;
+  }
+  // Onto the grid. Cards joined by a straight wire move together, by the same amount, so the
+  // wire stays straight; each such row of cards (or a card on its own) moves to the nearest line.
+  const row = new Map([...items.keys()].map((k) => [k, k]));
+  const head = (a) => { while (row.get(a) !== a) a = row.get(a); return a; };
+  const join = (a, b) => { const p = head(a), q = head(b); if (p !== q) row.set(p, q); };
+  for (const g of segs) if (Math.abs(Y.get(g.s) + items.get(g.s).outs[g.sp] - Y.get(g.t) - items.get(g.t).ins[g.tp]) < 0.5) join(g.s, g.t);
+  // and cards packed tight in a column move together, so none of them has to push the next
+  for (const L of layers) for (let i = 0; i + 1 < L.length; i++) if (Y.get(L[i + 1]) - Y.get(L[i]) - items.get(L[i]).h - gapAfter(L[i], L[i + 1]) < 0.5) join(L[i], L[i + 1]);
+  const shiftOf = new Map();
+  for (const it of items.values()) {
+    const r = head(it.id);
+    if (!shiftOf.has(r) || (shiftOf.get(r).dummy && !it.dummy)) shiftOf.set(r, { dummy: it.dummy, d: Math.round(Y.get(it.id) / grid) * grid - Y.get(it.id) });
+  }
+  for (const L of layers) {
+    let floor = -Infinity;
+    for (let i = 0; i < L.length; i++) {
+      const id = L[i];
+      const y = Math.round(Math.max(Y.get(id) + shiftOf.get(head(id)).d, floor));
+      Y.set(id, y);
+      if (i + 1 < L.length) floor = y + items.get(id).h + gapAfter(id, L[i + 1]);
+    }
+  }
+  const dy = Math.floor(Math.min(...Y.values()) / grid) * grid; // back to the top, on the grid
+  // ---- columns' x: wider gaps where many wires turn
+  const X = [];
+  let x = 0;
+  for (let li = 0; li < nLayers; li++) {
+    X.push(x);
+    const w = Math.max(0, ...layers[li].map((id) => (items.get(id).dummy ? 0 : card.get(id).w)));
+    const turning = new Set();
+    for (const id of layers[li]) for (const g of segsOut.get(id)) if (Math.abs(Y.get(g.s) + items.get(g.s).outs[g.sp] - Y.get(g.t) - items.get(g.t).ins[g.tp]) >= 0.5) turning.add(g.key);
+    x += Math.ceil((w + Math.max(LAYOUT_COL_GAP, 64 + LAYOUT_LANE * turning.size)) / grid) * grid;
+  }
+  const out = new Map();
+  for (const c of cards) out.set(c.id, { x: X[rank.get(c.id)], y: Y.get(c.id) - dy });
+  return out;
+}
+// ------------------------------------------------------------ end of layered layout
+
 // A small Python highlighter for the code editor (the read-only view uses Pygments in Python).
 // Class names match Pygments' short names so one stylesheet colours both.
 const PY_KEYWORDS = new Set("and as assert async await break class continue def del elif else except finally for from global if import in is lambda nonlocal not or pass raise return try while with yield match case".split(" "));
@@ -625,7 +897,7 @@ function render({ model, el }) {
   const refreshBtn = h("button", { class: "ag-btn", title: "Re-read files from disk", onclick: () => { model.send({ type: "refresh" }); if (viewing) requestSource(viewing); } }, "↻ Reload files");
   const fitBtn = h("button", { class: "ag-btn", title: "Fit graph to view", onclick: () => fit() }, "⤢ Fit");
   const sizesBtn = h("button", { class: "ag-btn", title: "Put every card you resized back to its default size (Ctrl/⌘+Z undoes)", onclick: () => resetSizes() }, "⤡ Reset sizes");
-  const tidyBtn = h("button", { class: "ag-btn", title: "Line the cards up in columns, in the order data flows (Ctrl/⌘+Z undoes)", onclick: () => autoLayout() }, "⊞ Tidy up");
+  const tidyBtn = h("button", { class: "ag-btn", title: "Lay the cards out in columns by data flow, lined up with the cards they connect to, with as few crossing wires as possible (Ctrl/⌘+Z undoes)", onclick: () => autoLayout() }, "⊞ Tidy up");
   const outputsBtn = h("button", { class: "ag-btn", onclick: () => toggleAllOutputs() }, "▾ Expand outputs");
   // Wires are straight (routed along the grid around the cards, with rounded corners) or curvy
   // (the classic S-curve straight from output to input). Remembered per browser.
@@ -1265,57 +1537,36 @@ function render({ model, el }) {
     return out;
   }
 
-  // "Tidy up": columns by how many steps feed into each card, in data-flow order, each
-  // column ordered to keep wires short. Starts where the graph's top-left corner is now.
+  // "Tidy up": a layered layout (see layeredLayout), starting where the graph's top-left corner
+  // is now. Measures each card and where its ports are, so wires can be lined up exactly.
   function autoLayout() {
     const nodes = model.get("nodes").map(placed);
     if (!nodes.length) return;
-    const edges = model.get("edges");
-    const parents = new Map(nodes.map((n) => [n.id, []]));
-    const linked = new Set();
-    for (const e of edges) if (parents.has(e.target) && parents.has(e.source)) { parents.get(e.target).push(e.source); linked.add(e.source); linked.add(e.target); }
-    const rank = new Map();
-    const rankOf = (id, seen = new Set()) => {
-      if (rank.has(id)) return rank.get(id);
-      if (seen.has(id)) return 0;
-      seen.add(id);
-      const r = Math.max(-1, ...parents.get(id).map((p) => rankOf(p, seen))) + 1;
-      rank.set(id, r);
-      return r;
-    };
-    for (const n of nodes) rankOf(n.id);
-    const cols = [];
-    // steps with no wires at all go in the first column, after the connected ones
-    for (const n of [...nodes].sort((a, b) => (linked.has(b.id) - linked.has(a.id)) || a.y - b.y || a.x - b.x)) (cols[rank.get(n.id)] ||= []).push(n.id);
-    const order = new Map();
-    cols.forEach((col, ci) => {
-      if (ci > 0) {
-        // barycenter of the parents' places in earlier columns
-        const key = (id) => { const ps = parents.get(id).filter((p) => order.has(p)); return ps.length ? ps.reduce((a, p) => a + order.get(p), 0) / ps.length : Infinity; };
-        col.sort((a, b) => key(a) - key(b));
-      }
-      col.forEach((id, i) => order.set(id, i));
+    const cards = nodes.map((n) => {
+      const { w, h: ht } = cardSize(n.id);
+      const ports = (dir) => {
+        const out = {};
+        for (const el of nodeEls.get(n.id)?.el.querySelectorAll(`.ag-handle[data-dir="${dir}"]`) || []) {
+          const p = handlePos(n.id, el.dataset.port, dir);
+          if (p) out[el.dataset.port] = p.y - n.y;
+        }
+        return out;
+      };
+      return { id: n.id, x: n.x, y: n.y, w, h: ht, ins: ports("in"), outs: ports("out") };
     });
-    const x0 = Math.min(...nodes.map((n) => n.x)), y0 = Math.min(...nodes.map((n) => n.y));
-    const ROW_GAP = 60; // room for wires to run between cards
-    // Each gap between columns is wide enough for the wires that pass through it to sit in
-    // their own lanes.
-    const passing = cols.map((_, ci) => edges.filter((e) => rank.has(e.source) && rank.has(e.target) && rank.get(e.source) <= ci && rank.get(e.target) > ci).length);
-    let x = Math.round(x0 / GRID) * GRID;
-    const moves = [];
-    for (const [ci, col] of cols.entries()) {
-      if (!col) continue;
-      let y = Math.round(y0 / GRID) * GRID, colW = 0;
-      for (const id of col) {
-        const { w, h: ht } = cardSize(id);
-        moves.push({ id, x, y });
-        y += Math.ceil((ht + ROW_GAP) / GRID) * GRID;
-        colW = Math.max(colW, w);
-      }
-      x += Math.ceil((colW + Math.max(COL_GAP, 2 * WIRE_CLEAR + 10 + (passing[ci] || 0) * WIRE_LANE)) / GRID) * GRID;
+    // a port that isn't on the card (yet) lines up with the card's middle
+    const edges = model.get("edges");
+    const byCard = new Map(cards.map((c) => [c.id, c]));
+    for (const e of edges) {
+      const s = byCard.get(e.source), t = byCard.get(e.target);
+      if (s && !(e.source_port in s.outs)) s.outs[e.source_port] = s.h / 2;
+      if (t && !(e.target_port in t.ins)) t.ins[e.target_port] = t.h / 2;
     }
-    const byId = new Map(nodes.map((n) => [n.id, n]));
-    commitMoves(moves.filter((m) => byId.get(m.id).x !== m.x || byId.get(m.id).y !== m.y));
+    const at = layeredLayout(cards, edges, GRID);
+    const x0 = snap(Math.min(...nodes.map((n) => n.x))), y0 = snap(Math.min(...nodes.map((n) => n.y)));
+    const moves = nodes.map((n) => ({ id: n.id, x: x0 + at.get(n.id).x, y: y0 + at.get(n.id).y }))
+      .filter((m) => { const n = byCard.get(m.id); return n.x !== m.x || n.y !== m.y; });
+    commitMoves(moves);
     flash("Cards tidied. Ctrl/⌘+Z puts them back.");
     requestAnimationFrame(() => fit());
   }
