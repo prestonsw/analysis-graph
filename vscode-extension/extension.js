@@ -347,6 +347,8 @@ class GraphEditorProvider {
         await vscode.commands.executeCommand("vscode.open", vscode.Uri.file(msg.path), { viewColumn: vscode.ViewColumn.Beside, preview: false });
       } else if (msg.type === "ag-reveal" && msg.path) {
         await vscode.commands.executeCommand("revealInExplorer", vscode.Uri.file(msg.path));
+      } else if (msg.type === "ag-copy" && typeof msg.text === "string") {
+        await vscode.env.clipboard.writeText(msg.text);
       }
     });
     panel.onDidChangeViewState(() => { if (panel.active) this.active = entry; });
