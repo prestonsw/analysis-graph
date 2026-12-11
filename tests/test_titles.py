@@ -132,3 +132,62 @@ def test_cli_title(ws, monkeypatch, capsys):
     with pytest.raises(SystemExit) as e:
         main(["title", "t.graph.json", "make.c"])
     assert Graph.load(ws / "t.graph.json")["make"].titles == {}
+
+
+def test_each_plot_in_a_list_or_dict_gets_its_own_title(tmp_path):
+    pytest.importorskip("matplotlib")
+    pd = pytest.importorskip("pandas")
+    write(tmp_path / "many.py", '''
+        import matplotlib
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+        import pandas as pd
+        import analysis_graph as ag
+
+        def run():
+            figs = []
+            for i in range(3):
+                fig, ax = plt.subplots()
+                ax.plot([0, i])
+                plt.close(fig)
+                figs.append(fig)
+            return {
+                "charts": [ag.titled(figs[0], "First", "one"), ag.titled(figs[1], "Second"), figs[2]],
+                "tables": {"north": ag.titled(pd.DataFrame({"a": [1]}), "North"), "s.outh": pd.DataFrame({"a": [2]})},
+            }
+    ''')
+    write(tmp_path / "count.py", "def run(charts):\n    return len(charts)\n")
+    g = Graph(tmp_path, path=tmp_path / "m.graph.json")
+    g.add("many.py")
+    g.add("count.py")
+    g.connect("many.charts", "count.charts")
+    g.run()
+    assert g.output("count.result") == 3
+    assert type(g.output("many.charts")[0]).__name__ == "Figure"  # unwrapped for the next step
+    t = g.output_titles("many")
+    assert t["charts[0]"] == {"title": "First", "subtitle": "one", "source": "code"}
+    assert t["charts[1]"]["title"] == "Second" and "charts[2]" not in t
+    assert t["tables[north]"]["title"] == "North"
+    # items can be reached and titled on the canvas, dots in dict keys included
+    assert g.output("many.tables[s.outh]")["a"][0] == 2
+    g.set_title("many.charts[2]", "Third", "typed")
+    g.set_title("many.tables[s.outh]", "South")
+    assert g.output_titles("many")["tables[s.outh]"]["title"] == "South"
+    g.save()
+    again = Graph.load(tmp_path / "m.graph.json")
+    t = again.output_titles("many")
+    assert t["charts[0]"]["title"] == "First"          # from meta.json
+    assert t["charts[2]"]["title"] == "Third"          # from the graph file
+    assert t["tables[s.outh]"]["source"] == "canvas"
+    # the canvas shows each one on its own
+    from analysis_graph.preview import preview
+    p = preview(again.output("many.charts"))
+    assert p["kind"] == "group" and [i["key"] for i in p["items"]] == ["0", "1", "2"]
+    assert all(i["preview"]["kind"] == "png" for i in p["items"])
+    w = GraphWidget(again)
+    sent = []
+    w.send = lambda m, *a, **k: sent.append(m)
+    w._on_frontend_msg(w, {"type": "image", "id": "many", "port": "charts[1]"}, [])
+    assert sent[-1]["titles"]["title"] == "Second" and sent[-1]["data"]
+    w._on_frontend_msg(w, {"type": "table_view", "id": "many", "port": "tables[north]"}, [])
+    assert sent[-1]["titles"]["title"] == "North"

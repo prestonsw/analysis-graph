@@ -20,6 +20,14 @@ def preview(value: Any, dpi: int = 80) -> dict:
             type_name += f" [{len(value)}]"
     except Exception:
         pass
+    group = _group(value)
+    if group is not None:
+        try:
+            items = [{"key": str(k), "preview": preview(v, dpi)} for k, v in group]
+            return {"kind": "group", "type": type_name, "items": items,
+                    "dict": isinstance(value, dict)}
+        except Exception:
+            pass
     try:
         png = _png(value, dpi)
         if png:
@@ -108,3 +116,31 @@ def table_text(df) -> tuple[str, str, int]:
         tsv = part.to_csv(sep="\t", index=keep_index, line_terminator="\n")
     html = part.to_html(index=keep_index, na_rep="", border=0)
     return tsv, '<meta charset="utf-8">' + html, rows
+
+
+#: a list or dict of more plots or tables than this shows as text instead
+MAX_GROUP = 24
+
+
+def _group(value: Any) -> list | None:
+    """``[(key, item)]`` when ``value`` is a list, tuple or dict of plots and tables, each
+    shown on its own (with its own title) on the canvas; else None."""
+    if isinstance(value, (list, tuple)):
+        pairs = list(enumerate(value))
+    elif isinstance(value, dict):
+        pairs = list(value.items())
+    else:
+        return None
+    if not pairs or len(pairs) > MAX_GROUP:
+        return None
+    return pairs if all(_visual(v) for _, v in pairs) else None
+
+
+def _visual(value: Any) -> bool:
+    """A plot (matplotlib, or anything with a PNG repr) or a pandas table."""
+    mod = type(value).__module__ or ""
+    if mod.startswith("matplotlib") and (hasattr(value, "savefig") or hasattr(value, "figure")):
+        return True
+    if callable(getattr(value, "_repr_png_", None)) and not isinstance(value, type):
+        return True
+    return as_table(value) is not None

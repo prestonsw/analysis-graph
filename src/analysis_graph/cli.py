@@ -434,7 +434,7 @@ def cmd_move(args) -> int:
 def cmd_title(args) -> int:
     g = _load(args.graph, results=False)
     nid, port = _split_ref(g, args.ref)
-    if port not in g.nodes[nid].spec.outputs:
+    if port.split("[", 1)[0] not in g.nodes[nid].spec.outputs:
         raise CLIError(f"{nid} has no output {port!r}. Its outputs: {', '.join(g.nodes[nid].spec.outputs)}")
     g.set_title(f"{nid}.{port}", args.title, args.subtitle)
     g.save()

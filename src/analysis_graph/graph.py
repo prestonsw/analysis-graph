@@ -349,7 +349,9 @@ class Graph:
         self._emit(node_id)
 
     def set_title(self, ref: str, title: str | None = None, subtitle: str | None = None) -> None:
-        """Show a title and subtitle above an output (``"node.output"``) on the canvas.
+        """Show a title and subtitle above an output (``"node.output"``) on the canvas, or
+        above one plot or table in an output that holds several (``"node.charts[0]"``,
+        ``"node.charts[revenue]"`` for a dict).
 
         Saved in the graph file, and shown in place of any title the step's code gives the
         output with ``ag.titled``. With no title and no subtitle, the output goes back to the
@@ -359,8 +361,9 @@ class Graph:
         if node_id not in self.nodes:
             raise GraphError(f"Unknown node {node_id!r}")
         node = self.nodes[node_id]
-        if port not in node.spec.outputs and port not in node.outputs:
-            raise GraphError(f"{node_id} has no output {port!r}")
+        base, _item = _titles.split_item(port)
+        if base not in node.spec.outputs and base not in node.outputs:
+            raise GraphError(f"{node_id} has no output {base!r}")
         entry = _titles.as_entry(title, subtitle)
         if entry:
             node.titles[port] = entry
@@ -435,9 +438,15 @@ class Graph:
     def output(self, ref: str) -> Any:
         """Return a computed value, e.g. ``g.output("summarize.stats")``."""
         nid, port = _split_port(ref)
+        port, item = _titles.split_item(port)
         node = self.nodes[nid]
         if port not in node.outputs:
             raise KeyError(f"{ref} has not been computed (state: {node.state})")
+        if item is not None:  # one plot or table in a list or dict: "node.charts[0]"
+            try:
+                return _titles.get_item(node.outputs[port], item)
+            except (KeyError, IndexError, ValueError):
+                raise KeyError(f"{ref}: {nid}.{port} has no item {item!r}") from None
         return node.outputs[port]
 
     def incoming(self, node_id: str) -> list[Edge]:
@@ -1649,8 +1658,11 @@ def _capture_stdout(buf: io.StringIO):
 def _split_port(ref: str) -> tuple[str, str]:
     if "." not in ref:
         raise GraphError(f"Expected 'node.port', got {ref!r}")
-    nid, port = ref.rsplit(".", 1)
-    return nid, port
+    head = ref.split("[", 1)[0] if ref.endswith("]") else ref  # "node.charts[a.b]"
+    if "." not in head:
+        raise GraphError(f"Expected 'node.port', got {ref!r}")
+    nid = head.rsplit(".", 1)[0]
+    return nid, ref[len(nid) + 1:]
 
 
 def _safe(name: str) -> str:

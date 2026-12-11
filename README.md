@@ -149,6 +149,10 @@ The sidebar lists the `.py` files in the folder that holds the graph file.
   over the one in the code; clear both boxes to go back to the code's. Titles are labels
   only, so nothing re-runs (`graph.set_title("step.output", "Title", "Subtitle")` in
   Python, `analysis-graph title GRAPH step.output "Title" --subtitle "…"` from a terminal).
+  An output that is a list or dict of plots or tables (say a chart and its legend as two
+  images) shows each one on its own under the output's title. Each can also have a title of
+  its own: `[ag.titled(fig1, "North"), ag.titled(fig2, "South")]` in the code, or the same
+  double-click on the item (`step.charts[0]`, `step.tables[north]` from Python or a terminal).
 * **View a plot:** click a plot on a card to see it full size in the same panel. It
   updates when the step re-runs.
 * **Copy a plot:** right-click a plot on a card (or in the side panel) and pick

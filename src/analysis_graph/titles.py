@@ -47,7 +47,12 @@ def titled(value: Any, title: str | None = None, subtitle: str | None = None) ->
 
 
 def unwrap(outputs: dict[str, Any]) -> tuple[dict[str, Any], dict[str, dict]]:
-    """Split :class:`Titled` outputs into plain values and ``{port: {title, subtitle}}``."""
+    """Split :class:`Titled` outputs into plain values and ``{port: {title, subtitle}}``.
+
+    An output that is a list, tuple or dict of plots or tables can title each one:
+    ``[ag.titled(fig1, "A"), ag.titled(fig2, "B")]``. Those titles are keyed by the item's
+    ref, ``"charts[0]"`` or ``"charts[revenue]"`` (see :func:`item_ref`).
+    """
     values, titles = {}, {}
     for port, value in outputs.items():
         if isinstance(value, Titled):
@@ -55,8 +60,57 @@ def unwrap(outputs: dict[str, Any]) -> tuple[dict[str, Any], dict[str, dict]]:
             if entry:
                 titles[port] = entry
             value = value.value
+        value = _unwrap_items(port, value, titles)
         values[port] = value
     return values, titles
+
+
+def _unwrap_items(port: str, value: Any, titles: dict) -> Any:
+    if isinstance(value, (list, tuple)) and any(isinstance(v, Titled) for v in value):
+        items = []
+        for i, v in enumerate(value):
+            if isinstance(v, Titled):
+                entry = as_entry(v.title, v.subtitle)
+                if entry:
+                    titles[item_ref(port, i)] = entry
+                v = v.value
+            items.append(v)
+        return type(value)(items) if type(value) in (list, tuple) else items
+    if isinstance(value, dict) and any(isinstance(v, Titled) for v in value.values()):
+        out = {}
+        for k, v in value.items():
+            if isinstance(v, Titled):
+                entry = as_entry(v.title, v.subtitle)
+                if entry:
+                    titles[item_ref(port, k)] = entry
+                v = v.value
+            out[k] = v
+        return out
+    return value
+
+
+def item_ref(port: str, key: Any) -> str:
+    """How one plot or table inside an output is named: ``charts[0]``, ``charts[revenue]``."""
+    return f"{port}[{key}]"
+
+
+def split_item(port: str) -> tuple[str, str | None]:
+    """``"charts[0]"`` -> ``("charts", "0")``; ``"charts"`` -> ``("charts", None)``."""
+    if port.endswith("]") and "[" in port:
+        base, key = port[:-1].split("[", 1)
+        return base, key
+    return port, None
+
+
+def get_item(value: Any, key: str) -> Any:
+    """The item ``key`` (as in :func:`item_ref`) of a list, tuple or dict output."""
+    if isinstance(value, (list, tuple)):
+        return value[int(key)]
+    if isinstance(value, dict):
+        for k, v in value.items():
+            if str(k) == key:
+                return v
+    raise KeyError(key)
 
 
 def as_entry(title: Any = None, subtitle: Any = None) -> dict | None:

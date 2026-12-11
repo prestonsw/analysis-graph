@@ -65,6 +65,9 @@ def write_node(folder: Path, node_id: str, file: str, cache_key: str, outputs: d
             skipped.append(name)
             index[name] = {"saved": False, "type": _type_name(value), "reason": f"{type(exc).__name__}: {exc}"}
         index[name].update((titles or {}).get(name) or {})
+        items = {k[len(name) + 1:-1]: v for k, v in (titles or {}).items() if k.startswith(name + "[")}
+        if items:
+            index[name]["item_titles"] = items
     if stdout:
         (tmp / "stdout.txt").write_text(stdout, encoding="utf-8")
     meta = {
@@ -246,6 +249,11 @@ def read_titles(meta: dict) -> dict[str, dict]:
             t = {k: entry[k] for k in ("title", "subtitle") if isinstance(entry.get(k), str) and entry[k]}
             if t:
                 out[name] = t
+            for key, t in (entry.get("item_titles") or {}).items():
+                if isinstance(t, dict):
+                    t = {k: t[k] for k in ("title", "subtitle") if isinstance(t.get(k), str) and t[k]}
+                    if t:
+                        out[f"{name}[{key}]"] = t
     return out
 
 
