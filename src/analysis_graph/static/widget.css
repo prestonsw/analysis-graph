@@ -623,3 +623,18 @@ body[data-jp-theme-light="false"] .ag-cm .tok-propertyName, body.vscode-dark .ag
 .ag-tip.ag-show { display: block; }
 .ag-tip-name { font-weight: 650; }
 .ag-tip-name + .ag-tip-desc { margin-top: 2px; color: var(--ag-muted); }
+
+/* ------------------------------------------------------------ copyable text */
+/* Anything a run makes can be selected and copied: errors, printed output, values, tables,
+   and the title and path in the side panel. */
+.ag-error-text, .ag-preview-text, .ag-preview-html, .ag-preview-label, .ag-table-view,
+.ag-code-text, .ag-notice, .ag-image-view, .ag-output-title, .ag-output-subtitle { user-select: text; -webkit-user-select: text; cursor: text; }
+.ag-root .ag-code-names .ag-code-title, .ag-root .ag-code-names .ag-code-file { user-select: text; -webkit-user-select: text; cursor: text; }
+.ag-code-names .ag-code-tabs { user-select: none; }
+.ag-code-file-row { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.ag-code-file-row .ag-code-file { flex: 0 1 auto; min-width: 0; }
+.ag-root .ag-mini.ag-copy-path { flex: none; width: 22px; height: 20px; font-size: 13px; padding: 0; opacity: 0.7; }
+.ag-root .ag-mini.ag-copy-path:hover { opacity: 1; }
+.ag-root ::selection { background: rgba(31, 122, 140, 0.3); }
+.ag-error-text::selection, .ag-error-text *::selection { background: rgba(192, 57, 43, 0.25); }
+.ag-notice.ag-show.ag-error { pointer-events: auto; } /* stays up while the pointer is on it, so it can be copied */

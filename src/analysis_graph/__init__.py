@@ -16,7 +16,7 @@ from .titles import Titled, titled
 
 __all__ = ["Graph", "GraphError", "Node", "Edge", "NodeSpec", "parse_file", "parse_source",
            "canvas", "GraphWidget", "Snowflake", "SnowflakeError", "snowflake", "titled", "Titled"]
-__version__ = "0.3.16"
+__version__ = "0.3.17"
 
 
 def canvas(path: str | Path = "analysis.graph.json", workspace: str | Path | None = None,

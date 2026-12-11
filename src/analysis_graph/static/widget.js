@@ -1076,6 +1076,13 @@ function render({ model, el }) {
   let viewing = null; // { id } for a node, or { file } for a workspace file
   const codeTitle = h("div", { class: "ag-code-title" });
   const codeFile = h("div", { class: "ag-code-file" });
+  // The path line can be selected like any text; this button copies the whole path in one click.
+  const copyPathBtn = h("button", { class: "ag-mini ag-copy-path", "data-tip": "Copy path", title: "Copy the full path",
+    onclick: () => copyText(codeFile.title, "Path copied") }, "⧉");
+  const codeFileRow = h("div", { class: "ag-code-file-row" }, codeFile, copyPathBtn);
+  const syncCopyPath = () => { copyPathBtn.style.display = codeFile.title ? "" : "none"; };
+  new MutationObserver(syncCopyPath).observe(codeFile, { attributes: true, attributeFilter: ["title"] });
+  syncCopyPath();
   const codeBody = h("div", { class: "ag-code-body", tabindex: "0" });
   const codeTabs = h("div", { class: "ag-code-tabs" }); // the card's .py and the files it links to
   const copyBtn = h("button", { class: "ag-btn", title: "Copy the code", onclick: () => copyCode() }, "Copy");
@@ -1085,7 +1092,7 @@ function render({ model, el }) {
   const reloadCodeBtn = h("button", { class: "ag-btn", "data-tip": "Reload", title: "Re-read this file from disk", onclick: () => viewing && requestSource(viewing) }, "↻");
   const codePanel = h("div", { class: "ag-code", "aria-hidden": "true" },
     h("div", { class: "ag-code-head" },
-      h("div", { class: "ag-code-names" }, codeTitle, codeFile, codeTabs),
+      h("div", { class: "ag-code-names" }, codeTitle, codeFileRow, codeTabs),
       editBtn, saveCodeBtn, cancelBtn, copyBtn, reloadCodeBtn,
       h("button", { class: "ag-btn ag-icon", "data-tip": "Close", title: "Close the panel (Esc)", onclick: () => closeCode() }, "×")),
     codeBody);
@@ -2495,6 +2502,7 @@ function render({ model, el }) {
   root.append(menu);
 
   function targetFile(target) {
+    if (target.text) return null;
     if (target.port) {
       const f = status[target.id]?.files?.[target.port];
       return f ? { file: f.file, image: f.image, version: f.version, csv: f.csv } : null;
@@ -2512,9 +2520,9 @@ function render({ model, el }) {
     const isTable = !!target.port && !!target.table;
     const isCard = !!target.id && !target.port && !target.file;
     const onCardOutput = !!target.port && !!target.onCard;
-    if (!tf && !isImage && !isTable && !isCard && !onCardOutput) return;
+    const items = textMenuItems(e);
+    if (!tf && !isImage && !isTable && !isCard && !onCardOutput && !items.length) return;
     e.preventDefault(); e.stopPropagation();
-    const items = [];
     if (isCard) {
       if (status[target.id]?.state === "running") items.push(["Stop this card", () => model.send({ type: "stop", id: target.id })]);
       else {
@@ -2566,9 +2574,9 @@ function render({ model, el }) {
       }
       items.push(["Copy path", () => copyText(absolutePath(tf.file), "Path copied")]);
     }
-    const name = tf ? tf.file : `${target.id}.${target.port}`;
-    menu.replaceChildren(h("div", { class: "ag-menu-file", title: tf ? tf.file : "Not saved to disk" }, name.split("/").pop()),
-      ...items.map(([label, fn]) => h("button", { class: "ag-menu-item", role: "menuitem",
+    const name = tf ? tf.file : target.port ? `${target.id}.${target.port}` : "";
+    menu.replaceChildren(name ? h("div", { class: "ag-menu-file", title: tf ? tf.file : "Not saved to disk" }, name.split("/").pop()) : "",
+      ...items.filter(([label], i) => items.findIndex(([l]) => l === label) === i).map(([label, fn]) => h("button", { class: "ag-menu-item", role: "menuitem",
         onclick: (ev) => { ev.stopPropagation(); hideMenu(); fn(); } }, label)));
     menu.classList.add("ag-show");
     const rr = root.getBoundingClientRect();
@@ -2656,8 +2664,81 @@ function render({ model, el }) {
 
   async function copyText(text, done) {
     try { await navigator.clipboard.writeText(text); flash(done); }
-    catch { flash(`Copy failed. The path is ${text}`, "error"); }
+    catch {
+      // VS Code can always reach the clipboard, even when the frame the canvas is in can't.
+      if (host() === "vscode") { hostPost({ type: "ag-copy", text }); flash(done); }
+      else flash(`Copy failed. The text is: ${text.length > 200 ? text.slice(0, 200) + "…" : text}`, "error");
+    }
   }
+
+  // ------------------------------------------------------------ copyable text
+  // Everything the run makes (errors, tracebacks, printed output, values, tables, file paths)
+  // can be selected with the mouse and copied with Ctrl/⌘+C or the right-click menu.
+  const TEXT_BLOCKS = [
+    [".ag-error-text", "Copy error"],
+    [".ag-stdout", "Copy printed output"],
+    [".ag-preview-text", "Copy value"],
+    [".ag-preview-html, .ag-table-view", "Copy table text"],
+    [".ag-code-file", null], // the path: "Copy path" (below)
+    [".ag-code-title", "Copy title"],
+    [".ag-code-text", "Copy code"],
+    [".ag-notice", "Copy message"],
+  ];
+  const editable = (el) => !!el?.closest?.("input, textarea, select, [contenteditable], .cm-editor");
+  // The text selected inside the canvas, or "" when there is none.
+  function selectedText() {
+    const sel = getSelection();
+    if (!sel || sel.isCollapsed || !sel.rangeCount) return "";
+    const node = sel.getRangeAt(0).commonAncestorContainer;
+    return root.contains(node) ? sel.toString() : "";
+  }
+  // Copy items for a right-click: the selection, and the whole block of text under the pointer.
+  function textMenuItems(e) {
+    const items = [];
+    const sel = selectedText();
+    if (sel) items.push(["Copy", () => copyText(sel, "Copied")]);
+    for (const [css, label] of TEXT_BLOCKS) {
+      const block = e.target.closest?.(css);
+      if (!block || !root.contains(block)) continue;
+      if (block === codeFile) { if (codeFile.title) items.push(["Copy path", () => copyText(codeFile.title, "Path copied")]); }
+      else {
+        const text = block.innerText || block.textContent || "";
+        if (text.trim() && text !== sel) items.push([label, () => copyText(text, "Copied")]);
+      }
+      break;
+    }
+    return items;
+  }
+  // Text with no menu of its own (the side panel, notices) gets one with just the copy items.
+  root.addEventListener("contextmenu", (e) => {
+    if (e.defaultPrevented || editable(e.target) || menu.contains(e.target)) return;
+    showMenu(e, { text: true });
+  });
+  // A click on the canvas or a card clears the old selection, as it would on a page.
+  root.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0 || editable(e.target) || menu.contains(e.target)) return;
+    if (e.target.closest(".ag-error-box, .ag-results, .ag-code-body, .ag-code-names, .ag-notice, button")) return;
+    if (selectedText()) getSelection().removeAllRanges();
+  }, true);
+  // An error notice stays up while the pointer is on it, so its text can be selected.
+  notice.addEventListener("mouseenter", () => clearTimeout(noticeTimer));
+  notice.addEventListener("mouseleave", () => {
+    if (notice.classList.contains("ag-show")) noticeTimer = setTimeout(() => notice.classList.remove("ag-show"), 2500);
+  });
+  // VS Code shows the canvas in a frame inside its own page, and there (on macOS above all)
+  // ⌘/Ctrl+C never reaches the frame's text. Copy the selection ourselves.
+  root.addEventListener("keydown", (e) => {
+    if (host() !== "vscode" || !(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || e.key.toLowerCase() !== "c") return;
+    let text = "";
+    if (editor?.cm && editor.cm.dom.contains(e.target)) {
+      const st = editor.cm.state;
+      text = st.selection.ranges.filter((r) => !r.empty).map((r) => st.sliceDoc(r.from, r.to)).join("\n");
+    } else if (!editable(e.target)) text = selectedText();
+    if (!text) return;
+    e.preventDefault();
+    e.stopPropagation();
+    copyText(text, "Copied");
+  });
 
   function absolutePath(file) {
     if (/^([A-Za-z]:)?[\\/]/.test(file)) return file;
