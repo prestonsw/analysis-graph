@@ -34,7 +34,7 @@ CARD_W, CARD_H = 504, 300  # a card is 504px wide on the canvas
 
 
 #: commands that change the graph file
-EDITS = {"add", "connect", "disconnect", "set", "remove", "skip", "unskip", "move", "mermaid"}
+EDITS = {"add", "connect", "disconnect", "set", "remove", "skip", "unskip", "move", "mermaid", "title"}
 
 
 class CLIError(Exception):
@@ -256,6 +256,9 @@ def _summary(g: Graph) -> dict:
             to = [f"{e.target}.{e.target_port}" for e in g.edges
                   if e.source == nid and e.source_port == port]
             item = {"name": port, "to": to}
+            title = g.output_titles(nid).get(port)
+            if title:
+                item.update({k: title[k] for k in ("title", "subtitle") if k in title})
             saved = g.saved_file(nid, port) if n.state == "done" else None
             if saved:
                 item["saved"] = _rel(g, saved)
@@ -310,7 +313,7 @@ def cmd_show(args) -> int:
         print(f"  in:  {', '.join(ins) or '(none)'}")
         outs = []
         for p in item["outputs"]:
-            s = p["name"] + (f" -> {', '.join(p['to'])}" if p["to"] else "")
+            s = p["name"] + (f' "{p["title"]}"' if p.get("title") else "") + (f" -> {', '.join(p['to'])}" if p["to"] else "")
             outs.append(s)
         print(f"  out: {', '.join(outs) or '(none)'}")
         if "error" in item:
@@ -428,6 +431,29 @@ def cmd_move(args) -> int:
     return 0
 
 
+def cmd_title(args) -> int:
+    g = _load(args.graph, results=False)
+    nid, port = _split_ref(g, args.ref)
+    if port not in g.nodes[nid].spec.outputs:
+        raise CLIError(f"{nid} has no output {port!r}. Its outputs: {', '.join(g.nodes[nid].spec.outputs)}")
+    g.set_title(f"{nid}.{port}", args.title, args.subtitle)
+    g.save()
+    entry = g.nodes[nid].titles.get(port)
+    if entry:
+        print(f"{nid}.{port}: " + " / ".join(entry[k] for k in ("title", "subtitle") if k in entry))
+    else:
+        print(f"{nid}.{port}: no title set here (the step's code may still give one with ag.titled)")
+    return 0
+
+
+def _split_ref(g: Graph, ref: str) -> tuple[str, str]:
+    if "." not in ref:
+        raise CLIError(f"Expected STEP.OUTPUT, got {ref!r}")
+    nid, port = ref.rsplit(".", 1)
+    _node(g, nid)
+    return nid, port
+
+
 def cmd_mermaid(args) -> int:
     from . import mermaid
 
@@ -527,8 +553,12 @@ def cmd_output(args) -> int:
     ports = [port] if port else list(node.outputs or node.spec.outputs)
     if port and port not in node.spec.outputs and port not in node.outputs:
         raise CLIError(f"{nid} has no output {port!r}. Its outputs: {', '.join(node.spec.outputs)}")
+    titles = g.output_titles(nid)
     for p in ports:
         print(f"\n{nid}.{p}:")
+        for k in ("title", "subtitle"):
+            if titles.get(p, {}).get(k):
+                print(f"    {k}: {titles[p][k]}")
         if p not in node.outputs:
             print("    (no result yet: run it with analysis-graph run GRAPH " + nid + ")")
             continue
@@ -603,6 +633,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("step")
     p.add_argument("x", type=float)
     p.add_argument("y", type=float)
+
+    p = add("title", "give an output a title and subtitle on its card (empty title and no "
+                     "--subtitle: back to the code's title, if any)", cmd_title)
+    p.add_argument("ref", metavar="STEP.OUTPUT")
+    p.add_argument("title", nargs="?", default="")
+    p.add_argument("--subtitle", default="")
 
     p = add("mermaid", "write the graph as a Mermaid diagram into README.md beside it "
                        "(done on every save; shows on GitHub)", cmd_mermaid)

@@ -140,6 +140,15 @@ The sidebar lists the `.py` files in the folder that holds the graph file.
   changes made to the file elsewhere; with unsaved edits it warns you instead, and Save
   refuses if the file changed since you last loaded it. **Copy** copies the code, ↻
   re-reads it from disk, × or Esc closes it (press Esc twice if there are unsaved edits).
+* **Title an output:** a card with several plots or tables can name each one. In the step's
+  code, wrap the value: `return {"by_region": ag.titled(fig, "Revenue by region", "Q3 2026,
+  USD")}` (after `import analysis_graph as ag`); the steps below still get the figure
+  itself. Or on the canvas, double-click an output's name (or right-click it ▸ **Add
+  title…**, or **✎ Title** on hover) and type a title and an optional subtitle. Enter
+  saves, Esc cancels. A title typed on the canvas is saved in the `.graph.json` and wins
+  over the one in the code; clear both boxes to go back to the code's. Titles are labels
+  only, so nothing re-runs (`graph.set_title("step.output", "Title", "Subtitle")` in
+  Python, `analysis-graph title GRAPH step.output "Title" --subtitle "…"` from a terminal).
 * **View a plot:** click a plot on a card to see it full size in the same panel. It
   updates when the step re-runs.
 * **Copy a plot:** right-click a plot on a card (or in the side panel) and pick
