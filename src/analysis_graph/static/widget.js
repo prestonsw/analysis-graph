@@ -1294,16 +1294,10 @@ function render({ model, el }) {
       const det = h("details", { class: "ag-results", open },
         h("summary", {}, keys.length ? `Outputs${st.duration != null ? ` · ${fmtDur(st.duration)}` : ""}` : "Printed output"));
       for (const k of keys) {
-        const saved = st.files?.[k];
-        const isImg = previews[k].kind === "png";
-        const isTable = !!previews[k].table;
-        det.append(h("div", { class: "ag-preview", title: saved ? `Saved to ${saved.file}. Right-click to copy or find it.` : isImg ? "Right-click to copy the image." : null,
-          oncontextmenu: (e) => { e.stopPropagation(); showMenu(e, { id: n.id, port: k, image: isImg, table: isTable }); } },
-          h("div", { class: "ag-preview-label" }, `${k} `, h("span", { class: "ag-type" }, previews[k].type),
-            isTable ? h("span", { class: "ag-table-actions" },
-              h("button", { class: "ag-link-btn", title: "See every row in the side panel", onclick: (e) => { e.stopPropagation(); openCode({ id: n.id, port: k, table: true }); } }, "⤢ Open"),
-              h("button", { class: "ag-link-btn", title: "Copy every row, to paste into Google Sheets or Excel", onclick: (e) => { e.stopPropagation(); copyTable({ id: n.id, port: k }); } }, "⧉ Copy")) : null),
-          previewEl(previews[k], n.id, k)));
+        const p = previews[k];
+        det.append(outputBlock(n, st, k, p, st.files?.[k]));
+        // a list or dict of plots and tables: each one on its own, with its own title
+        if (p.kind === "group") det.append(h("div", { class: "ag-group-items" }, ...p.items.map((it) => outputBlock(n, st, `${k}[${it.key}]`, it.preview, null))));
       }
       if (st?.stdout) det.append(h("div", { class: "ag-preview" }, h("div", { class: "ag-preview-label" }, "printed"), h("pre", { class: "ag-preview-text ag-stdout" }, st.stdout)));
       det.addEventListener("toggle", () => { outputsOpen.set(n.id, det.open); renderOutputsButton(); });
@@ -1319,6 +1313,82 @@ function render({ model, el }) {
     card.addEventListener("contextmenu", (e) => showMenu(e, { id: n.id }));
     if (viewing && (viewing.id || viewing.owner) === n.id) card.classList.add("ag-viewing");
     return card;
+  }
+
+  // One output (or one plot or table inside an output that holds several: ref "charts[0]")
+  // on a card: its title and subtitle, its name and type, and the plot, table or text.
+  function outputBlock(n, st, k, p, saved) {
+    const isImg = p.kind === "png";
+    const isTable = !!p.table;
+    const isGroup = p.kind === "group";
+    const titled = st.titles?.[k];
+    const count = isGroup ? ` · ${p.items.length} ${p.items.every((it) => it.preview.kind === "png") ? "plots" : "items"}, each below` : "";
+    return h("div", { class: "ag-preview" + (titled ? " ag-titled" : "") + (isGroup ? " ag-group" : ""), "data-port": k, title: saved ? `Saved to ${saved.file}. Right-click to copy or find it.` : isImg ? "Right-click to copy the image." : null,
+      oncontextmenu: (e) => { e.stopPropagation(); showMenu(e, { id: n.id, port: k, image: isImg, table: isTable, onCard: true }); } },
+      titled ? outputHead(n.id, k, titled) : null,
+      h("div", { class: "ag-preview-label", title: "Double-click to give this output a title and subtitle",
+        ondblclick: (e) => { e.stopPropagation(); editTitle(n.id, k); } }, `${k} `, h("span", { class: "ag-type" }, p.type ? p.type + count : count.replace(/^ · /, "")),
+        titled ? null : h("button", { class: "ag-link-btn ag-title-btn", title: "Give this output a title and subtitle, to tell it apart at a glance", onclick: (e) => { e.stopPropagation(); editTitle(n.id, k); } }, "✎ Title"),
+        isTable ? h("span", { class: "ag-table-actions" },
+          h("button", { class: "ag-link-btn", title: "See every row in the side panel", onclick: (e) => { e.stopPropagation(); openCode({ id: n.id, port: k, table: true }); } }, "⤢ Open"),
+          h("button", { class: "ag-link-btn", title: "Copy every row, to paste into Google Sheets or Excel", onclick: (e) => { e.stopPropagation(); copyTable({ id: n.id, port: k }); } }, "⧉ Copy")) : null),
+      isGroup ? null : previewEl(p, n.id, k));
+  }
+
+  // An output's title and subtitle, big above it, so a card with several plots or tables
+  // reads at a glance. They come from ag.titled(value, "Title", "Subtitle") in the step's
+  // code, or are typed here (double-click the heading); a typed one wins and is saved in the
+  // graph file.
+  function outputHead(id, port, t) {
+    const from = t.source === "code" ? "Set in the step's code with ag.titled(...)" : "Typed on the canvas";
+    return h("div", { class: "ag-output-head", title: `${from}. Double-click to edit.`,
+      ondblclick: (e) => { e.stopPropagation(); editTitle(id, port); } },
+      t.title ? h("div", { class: "ag-output-title" }, t.title) : null,
+      t.subtitle ? h("div", { class: "ag-output-subtitle" }, t.subtitle) : null);
+  }
+
+  // Edit an output's title and subtitle in place, on its card. Enter saves, Esc cancels;
+  // clearing both goes back to the title in the code (or none).
+  function editTitle(id, port) {
+    const box = nodeEls.get(id)?.el.querySelector(`.ag-preview[data-port="${CSS.escape(port)}"]`);
+    if (!box || box.querySelector(".ag-title-form")) return;
+    const cur = status[id]?.titles?.[port] || {};
+    const title = h("input", { class: "ag-title-input", type: "text", placeholder: "Title", spellcheck: "false" });
+    const sub = h("input", { class: "ag-subtitle-input", type: "text", placeholder: "Subtitle (optional)", spellcheck: "false" });
+    title.value = cur.title || ""; sub.value = cur.subtitle || "";
+    const hint = cur.source === "code" ? "Enter saves · Esc cancels · clear both to use the code's title" : "Enter saves · Esc cancels · clear both to remove";
+    const form = h("div", { class: "ag-title-form" }, title, sub, h("div", { class: "ag-hint" }, hint));
+    const head = box.querySelector(".ag-output-head");
+    if (head) head.style.display = "none";
+    box.prepend(form);
+    let finished = false;
+    const done = (commit) => {
+      if (finished) return; finished = true;
+      const t = title.value.trim(), s = sub.value.trim();
+      form.remove();
+      if (head) head.style.display = "";
+      if (commit && (t !== (cur.title || "") || s !== (cur.subtitle || ""))) model.send({ type: "title", id, port, title: t, subtitle: s });
+    };
+    for (const input of [title, sub]) {
+      input.addEventListener("pointerdown", (e) => e.stopPropagation());
+      input.addEventListener("dblclick", (e) => e.stopPropagation());
+      input.addEventListener("keydown", (e) => {
+        e.stopPropagation();
+        if (e.key === "Enter") { e.preventDefault(); done(true); }
+        if (e.key === "Escape") { e.preventDefault(); done(false); }
+      });
+    }
+    // clicking away saves, but moving between the two boxes doesn't
+    form.addEventListener("focusout", (e) => { if (!form.contains(e.relatedTarget)) done(true); });
+    title.focus();
+    title.select();
+  }
+
+  // The title block over a plot or table opened in the side panel.
+  function panelHead(t) {
+    return t ? h("div", { class: "ag-panel-head" },
+      t.title ? h("div", { class: "ag-output-title" }, t.title) : null,
+      t.subtitle ? h("div", { class: "ag-output-subtitle" }, t.subtitle) : null) : null;
   }
 
   const fileIcon = (f) => (/\.(sql|hql|prql)$/i.test(f) ? "🗄" : /\.(ya?ml|json|toml|ini|cfg)$/i.test(f) ? "⚙" : "📄");
@@ -2164,7 +2234,7 @@ function render({ model, el }) {
     const box = h("div", { class: "ag-table-view" });
     box.innerHTML = msg.html; // made by pandas, which escapes cell text
     box.addEventListener("contextmenu", (e) => showMenu(e, { id: msg.id, port: msg.port, table: true }));
-    codeBody.replaceChildren(box);
+    codeBody.replaceChildren(...[panelHead(msg.titles), box].filter(Boolean));
     copyBtn.style.display = "";
     copyBtn.textContent = "Copy table";
   }
@@ -2175,7 +2245,7 @@ function render({ model, el }) {
     codeTitle.textContent = `${msg.label} · ${msg.port}`;
     codeFile.textContent = msg.file || "Not saved to disk (shown from memory)";
     codeFile.title = msg.path || "";
-    codeBody.replaceChildren(h("div", { class: "ag-image-view" },
+    codeBody.replaceChildren(...[panelHead(msg.titles)].filter(Boolean), h("div", { class: "ag-image-view" },
       h("img", { src: `data:image/png;base64,${msg.data}`, alt: `${msg.label} ${msg.port}`, oncontextmenu: (e) => showMenu(e, { id: msg.id, port: msg.port, image: true }) })));
   }
 
@@ -2183,7 +2253,8 @@ function render({ model, el }) {
   function refreshViewedImage() {
     if (!viewing?.port || !codePanel.classList.contains("ag-open")) return;
     const st = status[viewing.id];
-    if (st?.state === "done" && st.files?.[viewing.port]?.version !== viewingVersion) requestSource(viewing);
+    // one plot in a list of them ("charts[0]") goes by the version of the whole output
+    if (st?.state === "done" && st.files?.[viewing.port.split("[")[0]]?.version !== viewingVersion) requestSource(viewing);
   }
 
   // ------------------------------------------------------------ code editing
@@ -2448,8 +2519,9 @@ function render({ model, el }) {
     const isImage = !!target.port && (target.image || tf?.image);
     const isTable = !!target.port && !!target.table;
     const isCard = !!target.id && !target.port && !target.file;
+    const onCardOutput = !!target.port && !!target.onCard;
     const items = textMenuItems(e);
-    if (!tf && !isImage && !isTable && !isCard && !items.length) return;
+    if (!tf && !isImage && !isTable && !isCard && !onCardOutput && !items.length) return;
     e.preventDefault(); e.stopPropagation();
     if (isCard) {
       if (status[target.id]?.state === "running") items.push(["Stop this card", () => model.send({ type: "stop", id: target.id })]);
@@ -2463,6 +2535,7 @@ function render({ model, el }) {
         }
       }
     }
+    if (onCardOutput) items.push([status[target.id]?.titles?.[target.port] ? "Edit title…" : "Add title…", () => editTitle(target.id, target.port)]);
     if (isImage) items.push(["Copy image", () => copyImage(target)]);
     if (isTable) {
       items.push(["Copy table (all rows)", () => copyTable(target)]);

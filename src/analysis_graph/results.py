@@ -44,8 +44,12 @@ def results_dir_for(graph_path: Path) -> Path:
 
 # ------------------------------------------------------------------ writing
 def write_node(folder: Path, node_id: str, file: str, cache_key: str, outputs: dict[str, Any],
-               stdout: str, duration: float | None) -> list[str]:
+               stdout: str, duration: float | None,
+               titles: dict[str, dict] | None = None) -> list[str]:
     """Write a node's results into ``folder`` (replacing what was there).
+
+    ``titles`` (``{port: {"title", "subtitle"}}``, from ``ag.titled``) go in each output's
+    entry in ``meta.json``.
 
     Returns the names of outputs that could not be saved (they stay in memory only).
     """
@@ -60,6 +64,10 @@ def write_node(folder: Path, node_id: str, file: str, cache_key: str, outputs: d
         except Exception as exc:  # unpicklable objects, missing writers, ...
             skipped.append(name)
             index[name] = {"saved": False, "type": _type_name(value), "reason": f"{type(exc).__name__}: {exc}"}
+        index[name].update((titles or {}).get(name) or {})
+        items = {k[len(name) + 1:-1]: v for k, v in (titles or {}).items() if k.startswith(name + "[")}
+        if items:
+            index[name]["item_titles"] = items
     if stdout:
         (tmp / "stdout.txt").write_text(stdout, encoding="utf-8")
     meta = {
@@ -231,6 +239,22 @@ def read_node(folder: Path, meta: dict) -> tuple[dict[str, Any], str] | None:
     stdout_file = folder / "stdout.txt"
     stdout = stdout_file.read_text(encoding="utf-8") if stdout_file.exists() else ""
     return outputs, stdout
+
+
+def read_titles(meta: dict) -> dict[str, dict]:
+    """The titles the code gave each output (``ag.titled``), from ``meta.json``."""
+    out = {}
+    for name, entry in (meta.get("outputs") or {}).items():
+        if isinstance(entry, dict):
+            t = {k: entry[k] for k in ("title", "subtitle") if isinstance(entry.get(k), str) and entry[k]}
+            if t:
+                out[name] = t
+            for key, t in (entry.get("item_titles") or {}).items():
+                if isinstance(t, dict):
+                    t = {k: t[k] for k in ("title", "subtitle") if isinstance(t.get(k), str) and t[k]}
+                    if t:
+                        out[f"{name}[{key}]"] = t
+    return out
 
 
 def _read_value(path: Path, fmt: str) -> Any:

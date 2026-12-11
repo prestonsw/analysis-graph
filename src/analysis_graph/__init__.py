@@ -12,10 +12,11 @@ from pathlib import Path
 from .graph import Edge, Graph, GraphError, Node
 from .snowflake_session import Snowflake, SnowflakeError
 from .spec import NodeSpec, parse_file, parse_source
+from .titles import Titled, titled
 
 __all__ = ["Graph", "GraphError", "Node", "Edge", "NodeSpec", "parse_file", "parse_source",
-           "canvas", "GraphWidget", "Snowflake", "SnowflakeError", "snowflake"]
-__version__ = "0.3.15"
+           "canvas", "GraphWidget", "Snowflake", "SnowflakeError", "snowflake", "titled", "Titled"]
+__version__ = "0.3.17"
 
 
 def canvas(path: str | Path = "analysis.graph.json", workspace: str | Path | None = None,

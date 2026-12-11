@@ -36,6 +36,10 @@ def run(values, window: int = 10):       # inputs: values (required), window (de
 - Return plain data, pandas DataFrames, NumPy arrays or matplotlib figures: they are
   saved in readable formats (JSON, Parquet, `.npy`, PNG). A figure: `import matplotlib;
   matplotlib.use("Agg")`, build `fig`, `plt.close(fig)`, return `{"figure": fig}`.
+- Give an output a title (and subtitle) so a card with several plots or tables reads at a
+  glance: `return {"by_region": ag.titled(fig, "Revenue by region", "Q3 2026, USD")}`
+  (`import analysis_graph as ag`). The next step gets the figure itself. Or from the
+  terminal: `analysis-graph title GRAPH step.output "Title" --subtitle "..."`.
 - Don't return lambdas or instances of classes defined in the step file (they can't be
   saved, so the step re-runs every time).
 - A `run` parameter named `sf` is not an input: it receives a shared Snowflake session
