@@ -21,6 +21,7 @@ from typing import Any, Callable, Iterable
 
 from . import results as _results
 from . import snowflake_session as _sf
+from . import titles as _titles
 from .spec import NodeSpec, parse_source
 
 FORMAT_VERSION = 1
@@ -60,6 +61,9 @@ class Node:
     params: dict[str, Any] = field(default_factory=dict)
     #: left out of runs: downstream steps reuse its last result (see ``Graph.skip``)
     skip: bool = False
+    #: titles typed on the canvas, ``{port: {"title": ..., "subtitle": ...}}``; each takes the
+    #: place of the title the code gave that output with ``ag.titled`` (see ``Graph.set_title``)
+    titles: dict[str, dict] = field(default_factory=dict)
 
     # runtime state (not saved)
     spec: NodeSpec = field(default_factory=NodeSpec, repr=False)
@@ -72,6 +76,8 @@ class Node:
     stdout: str = ""
     duration: float | None = None
     cache_key: str | None = None
+    #: titles the step's code gave its outputs with ``ag.titled`` in its last run
+    code_titles: dict[str, dict] = field(default_factory=dict, repr=False)
 
     def to_dict(self) -> dict:
         d = {"id": self.id, "file": self.file, "x": self.x, "y": self.y, "params": self.params}
@@ -83,6 +89,8 @@ class Node:
             d["label"] = self.label
         if self.skip:
             d["skip"] = True
+        if self.titles:
+            d["titles"] = {k: dict(v) for k, v in self.titles.items()}
         return d
 
 
@@ -340,6 +348,41 @@ class Graph:
         self._mark_stale(node_id)
         self._emit(node_id)
 
+    def set_title(self, ref: str, title: str | None = None, subtitle: str | None = None) -> None:
+        """Show a title and subtitle above an output (``"node.output"``) on the canvas, or
+        above one plot or table in an output that holds several (``"node.charts[0]"``,
+        ``"node.charts[revenue]"`` for a dict).
+
+        Saved in the graph file, and shown in place of any title the step's code gives the
+        output with ``ag.titled``. With no title and no subtitle, the output goes back to the
+        code's title (or none). Titles are only labels: nothing needs to re-run.
+        """
+        node_id, port = _split_port(ref)
+        if node_id not in self.nodes:
+            raise GraphError(f"Unknown node {node_id!r}")
+        node = self.nodes[node_id]
+        base, _item = _titles.split_item(port)
+        if base not in node.spec.outputs and base not in node.outputs:
+            raise GraphError(f"{node_id} has no output {base!r}")
+        entry = _titles.as_entry(title, subtitle)
+        if entry:
+            node.titles[port] = entry
+        else:
+            node.titles.pop(port, None)
+        self._emit(node_id)
+
+    def output_titles(self, node_id: str) -> dict[str, dict]:
+        """The title and subtitle shown above each of a step's outputs:
+        ``{port: {"title": ..., "subtitle": ..., "source": "canvas" | "code"}}``. A title
+        typed on the canvas wins over the one in the code."""
+        node = self.nodes[node_id]
+        out = {}
+        for port, entry in node.code_titles.items():
+            out[port] = {**entry, "source": "code"}
+        for port, entry in node.titles.items():
+            out[port] = {**entry, "source": "canvas"}
+        return out
+
     def skip(self, *node_ids: str, skip: bool = True) -> None:
         """Leave these steps out of runs until :meth:`unskip` is called (saved in the graph file).
 
@@ -395,9 +438,15 @@ class Graph:
     def output(self, ref: str) -> Any:
         """Return a computed value, e.g. ``g.output("summarize.stats")``."""
         nid, port = _split_port(ref)
+        port, item = _titles.split_item(port)
         node = self.nodes[nid]
         if port not in node.outputs:
             raise KeyError(f"{ref} has not been computed (state: {node.state})")
+        if item is not None:  # one plot or table in a list or dict: "node.charts[0]"
+            try:
+                return _titles.get_item(node.outputs[port], item)
+            except (KeyError, IndexError, ValueError):
+                raise KeyError(f"{ref}: {nid}.{port} has no item {item!r}") from None
         return node.outputs[port]
 
     def incoming(self, node_id: str) -> list[Edge]:
@@ -708,6 +757,7 @@ class Graph:
                          trace=outcome.trace if outcome.trace != outcome.error else None)
             return
         node.outputs = outcome.outputs
+        node.code_titles = outcome.titles
         node.cache_key = job.cache_key
         self._finish(node, "done", start=outcome.start)
 
@@ -773,6 +823,7 @@ class Graph:
         node.duration = time.perf_counter() - start if start is not None else None
         if state != "done":
             node.outputs = {}
+            node.code_titles = {}
             node.cache_key = None
             if state == "error":
                 self._store_error(node)
@@ -833,7 +884,8 @@ class Graph:
             return
         try:
             skipped = _results.write_node(folder, node.id, node.file, node.cache_key or "",
-                                          node.outputs, node.stdout, node.duration)
+                                          node.outputs, node.stdout, node.duration,
+                                          titles=node.code_titles)
         except OSError as exc:
             node.stdout += f"\n[analysis-graph] could not save results: {exc}\n"
             return
@@ -1006,7 +1058,7 @@ class Graph:
         if meta is None:
             return None
         if meta.get("error") is not None:
-            node.outputs, node.cache_key = {}, None
+            node.outputs, node.cache_key, node.code_titles = {}, None, {}
             node.state, node.error = "error", meta["error"]
             node.trace = meta.get("trace")
             node.stdout = _results.read_stdout(folder)
@@ -1016,6 +1068,7 @@ class Graph:
         if loaded is None:
             return None
         node.outputs, node.stdout = loaded
+        node.code_titles = _results.read_titles(meta)
         node.duration = meta.get("duration")
         node.cache_key = meta.get("cache_key")
         node.error = None
@@ -1087,6 +1140,7 @@ class Graph:
             node.label = n.get("label")
             node.params = dict(n.get("params") or {})
             node.skip = bool(n.get("skip", False))
+            node.titles = _read_titles(n.get("titles"))
             nodes[node.id] = node
         edges = [Edge(e["source"], e["source_port"], e["target"], e["target_port"])
                  for e in data.get("edges", [])]
@@ -1268,7 +1322,7 @@ class Graph:
             file = (path.parent / n["file"]).resolve()
             node = Node(id=n["id"], file=g.relpath(file), x=n.get("x", 0), y=n.get("y", 0),
                         w=n.get("w") or None, h=n.get("h") or None, label=n.get("label"), params=n.get("params", {}),
-                        skip=bool(n.get("skip", False)))
+                        skip=bool(n.get("skip", False)), titles=_read_titles(n.get("titles")))
             g.nodes[node.id] = node
         for e in data.get("edges", []):
             g.edges.append(Edge(e["source"], e["source_port"], e["target"], e["target_port"]))
@@ -1463,6 +1517,7 @@ class _Outcome:
     stdout: str
     start: float | None
     trace: str | None = None  # the whole traceback, when the step raised
+    titles: dict[str, dict] = field(default_factory=dict)  # from ag.titled(...)
 
 
 class _Executing:
@@ -1521,14 +1576,14 @@ def _execute(job: _Job, executing: _Executing | None = None) -> _Outcome:
         finally:
             if executing is not None:
                 executing.leave(job.nid)
-        outputs = _normalize_outputs(result, job.outputs)
+        outputs, titles = _titles.unwrap(_normalize_outputs(result, job.outputs))
     except _StepStopped:
         return _Outcome({}, "Stopped.", buf.getvalue(), start)
     except (Exception, SystemExit):
         return _Outcome({}, _short_traceback(job.path), buf.getvalue(), start, _full_traceback())
     finally:
         _sf._current.session = previous_sf
-    return _Outcome(outputs, None, buf.getvalue(), start)
+    return _Outcome(outputs, None, buf.getvalue(), start, titles=titles)
 
 
 class _ThreadStdout:
@@ -1603,8 +1658,11 @@ def _capture_stdout(buf: io.StringIO):
 def _split_port(ref: str) -> tuple[str, str]:
     if "." not in ref:
         raise GraphError(f"Expected 'node.port', got {ref!r}")
-    nid, port = ref.rsplit(".", 1)
-    return nid, port
+    head = ref.split("[", 1)[0] if ref.endswith("]") else ref  # "node.charts[a.b]"
+    if "." not in head:
+        raise GraphError(f"Expected 'node.port', got {ref!r}")
+    nid = head.rsplit(".", 1)[0]
+    return nid, ref[len(nid) + 1:]
 
 
 def _safe(name: str) -> str:
@@ -1645,3 +1703,19 @@ def _short_traceback(path: Path) -> str:
     frames = [f for f in traceback.extract_tb(tb) if f.filename == str(path)]
     lines = traceback.format_list(frames) if frames else []
     return "".join(lines) + "".join(traceback.format_exception_only(etype, exc))
+
+
+def _read_titles(data: Any) -> dict[str, dict]:
+    """The ``titles`` of a node in a graph file, with anything malformed left out."""
+    out = {}
+    if isinstance(data, dict):
+        for port, entry in data.items():
+            if isinstance(entry, dict):
+                entry = _titles.as_entry(entry.get("title"), entry.get("subtitle"))
+            elif isinstance(entry, str):
+                entry = _titles.as_entry(entry)
+            else:
+                entry = None
+            if entry:
+                out[str(port)] = entry
+    return out

@@ -228,6 +228,8 @@ class GraphWidget(anywidget.AnyWidget):
             "previews": (self._previews(node_id)
                          if n.state == "done" or (n.skip and self.graph.has_result(node_id)) else {}),
             "files": self._output_files(node_id),
+            # a title and subtitle above each output: from ag.titled(...) or typed on the canvas
+            "titles": self.graph.output_titles(node_id),
         }
 
     def _output_files(self, node_id: str) -> dict:
@@ -345,7 +347,7 @@ class GraphWidget(anywidget.AnyWidget):
     # what each edit is called in the "Undid …" notice
     _UNDOABLE = {"move": "move", "add_file": "add", "upload": "add", "remove": "remove",
                  "connect": "connect", "disconnect": "disconnect", "set_param": "value change",
-                 "rename": "rename", "skip": "skip"}
+                 "rename": "rename", "skip": "skip", "title": "title change"}
     _HISTORY = 200
 
     def _snapshot(self) -> dict:
@@ -475,6 +477,7 @@ class GraphWidget(anywidget.AnyWidget):
         data, path = self._image(node_id, port)
         file = links.display_path(path, self.graph.workspace) if path else None
         self.send({"type": "image", "id": node_id, "port": port, "label": node.label or node.id,
+                   "titles": self.graph.output_titles(node_id).get(port),
                    "file": file, "path": str(path) if path else None, "data": data,
                    "version": node.cache_key})
 
@@ -506,6 +509,7 @@ class GraphWidget(anywidget.AnyWidget):
         path = self.graph.saved_file(node_id, port)
         shown = df.iloc[:self.TABLE_VIEW_ROWS]
         self.send({"type": "table", "id": node_id, "port": port, "label": node.label or node.id,
+                   "titles": self.graph.output_titles(node_id).get(port),
                    "rows": int(df.shape[0]), "cols": int(df.shape[1]), "shown": int(len(shown)),
                    "html": shown.to_html(na_rep="", border=0, classes="ag-table"),
                    "file": links.display_path(path, self.graph.workspace) if path else None,
@@ -591,6 +595,11 @@ class GraphWidget(anywidget.AnyWidget):
     def _msg_rename(self, msg):
         self.graph.nodes[msg["id"]].label = msg["label"] or None
         self._push_structure()
+        self._autosave()
+
+    def _msg_title(self, msg):
+        """Set (or, both empty, remove) the title and subtitle typed for an output."""
+        self.graph.set_title(f"{msg['id']}.{msg['port']}", msg.get("title"), msg.get("subtitle"))
         self._autosave()
 
     def _msg_skip(self, msg):
